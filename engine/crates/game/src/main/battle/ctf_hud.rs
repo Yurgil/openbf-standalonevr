@@ -79,8 +79,7 @@ pub(super) fn flag_timers(
             let core::sim::FlagStatus::Dropped { timer, .. } = flag.status else {
                 return None;
             };
-            let anchor =
-                flag.current_pos + glam::Vec3::Y * (FLAG_SPHERE[1] + 1.2 * FLAG_SPHERE[3]);
+            let anchor = flag.current_pos + glam::Vec3::Y * (FLAG_SPHERE[1] + 1.2 * FLAG_SPHERE[3]);
             let clip = view_proj * anchor.extend(1.0);
             if clip.w <= 0.0 {
                 return None;
@@ -143,27 +142,44 @@ fn ctf_flag_target(
 
 pub(super) fn hud_hints(
     walk: &WalkSim,
-    feed: &mut game::event_feed::EventFeed,
+    feed: &game::event_feed::EventFeed,
     slot: usize,
     aspect: f32,
     stereo_view: Option<(&render::Camera, f32)>,
 ) -> Vec<ui::hud_tree::HintMarker> {
+    match stereo_view {
+        Some((camera, aspect)) => hud_hints_in_view(walk, feed, slot, camera, aspect, true),
+        None => hud_hints_in_view(walk, feed, slot, &walk.camera(), aspect, false),
+    }
+}
+
+/// Project hints for one camera. The desktop VR extension supplies its own
+/// on-screen objective sprites. Quest projects those objectives in its eye HUD.
+pub(super) fn hud_hints_in_view(
+    walk: &WalkSim,
+    feed: &game::event_feed::EventFeed,
+    slot: usize,
+    camera: &render::Camera,
+    aspect: f32,
+    stereo_world_objectives: bool,
+) -> Vec<ui::hud_tree::HintMarker> {
     let locked = walk.sim.lock_on_target(slot).map(|(t, _)| t);
-    let (camera, view_aspect) = stereo_view.map_or_else(
-        || (walk.camera(), aspect),
-        |(cam, stereo_aspect)| (*cam, stereo_aspect),
-    );
-    let stereo_world_objectives = stereo_view.is_some();
-    let view_proj = camera.view_proj(view_aspect);
+    let view_proj = camera.view_proj(aspect);
+    let stereo = camera.frustum_tangents.is_some();
     let mut hints: Vec<ui::hud_tree::HintMarker> = feed
         .target_hints(&walk.sim, slot)
         .iter()
         .filter(|h| Some(h.target) != locked)
         .filter_map(|h| {
-            let (ndc, on_screen) = marker_screen(view_proj, h.point);
+            let point = if stereo {
+                walk.sim.lock_target_center(h.target)?
+            } else {
+                h.point
+            };
+            let (ndc, on_screen) = marker_screen(view_proj, point);
             on_screen.then(|| ui::hud_tree::HintMarker {
                 ndc,
-                distance: (h.point - camera.position).length(),
+                distance: (point - camera.position).length(),
                 friendly: h.friendly,
                 visible: h.visible,
                 on_screen: true,
@@ -390,41 +406,37 @@ pub(crate) fn upload_world_marker_assets(
     use std::path::PathBuf;
 
     let mut tex_cache: HashMap<(PathBuf, String), Option<render::TextureHandle>> = HashMap::new();
-    let mut upload_style = |style: Option<game::hud_feed::WorldMarkerStyle>| -> Option<UploadedMarkerStyle> {
-        let s = style?;
-        let key = (s.texture_dir.clone(), s.texture_name.clone());
-        let texture = *tex_cache.entry(key).or_insert_with(|| {
-            game::viewer::upload_texture_file(r, &s.texture_dir, &s.texture_name)
-                .ok()
-                .flatten()
-        });
-        let texture = texture?;
-        let [x0, y0, x1, y1] = s.rect;
-        let [u0, v0, u1, v1] = s.uv;
-        let mesh = r
-            .add_mesh(&render::MeshData {
-                positions: &[
-                    [x0, y0, 0.0],
-                    [x1, y0, 0.0],
-                    [x1, y1, 0.0],
-                    [x0, y1, 0.0],
-                ],
-                normals: &[[0.0, 0.0, 1.0]; 4],
-                uvs: &[[u0, v1], [u1, v1], [u1, v0], [u0, v0]],
-                colors: None,
-                indices: &[0, 1, 2, 0, 2, 3],
+    let mut upload_style =
+        |style: Option<game::hud_feed::WorldMarkerStyle>| -> Option<UploadedMarkerStyle> {
+            let s = style?;
+            let key = (s.texture_dir.clone(), s.texture_name.clone());
+            let texture = *tex_cache.entry(key).or_insert_with(|| {
+                game::viewer::upload_texture_file(r, &s.texture_dir, &s.texture_name)
+                    .ok()
+                    .flatten()
+            });
+            let texture = texture?;
+            let [x0, y0, x1, y1] = s.rect;
+            let [u0, v0, u1, v1] = s.uv;
+            let mesh = r
+                .add_mesh(&render::MeshData {
+                    positions: &[[x0, y0, 0.0], [x1, y0, 0.0], [x1, y1, 0.0], [x0, y1, 0.0]],
+                    normals: &[[0.0, 0.0, 1.0]; 4],
+                    uvs: &[[u0, v1], [u1, v1], [u1, v0], [u0, v0]],
+                    colors: None,
+                    indices: &[0, 1, 2, 0, 2, 3],
+                })
+                .ok()?;
+            Some(UploadedMarkerStyle {
+                mesh,
+                texture,
+                color: s.color,
+                friendly: s.friendly,
+                alpha: s.alpha,
+                min_scale: s.min_scale,
+                max_scale: s.max_scale,
             })
-            .ok()?;
-        Some(UploadedMarkerStyle {
-            mesh,
-            texture,
-            color: s.color,
-            friendly: s.friendly,
-            alpha: s.alpha,
-            min_scale: s.min_scale,
-            max_scale: s.max_scale,
-        })
-    };
+        };
 
     let (objective, flag) = match hud_view {
         Some(hv) => {
@@ -504,7 +516,10 @@ pub(crate) fn world_objective_draws(
     world_objective_draws_with_fallback(walk, camera, quad, assets, false)
 }
 
-#[allow(clippy::too_many_arguments, reason = "one marker's camera and scale inputs")]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "one marker's camera and scale inputs"
+)]
 fn baked_marker_model_and_rgba(
     pos: glam::Vec3,
     camera: &render::Camera,
@@ -531,7 +546,8 @@ fn baked_marker_model_and_rgba(
         s = s * (1.0 - pulse) + 0.9;
     }
     let world_scale = 2.0 * dist.clamp(2.5, 400.0) * (DESKTOP_FOV_Y * 0.5).tan() * s;
-    let tint = marker_tint.unwrap_or_else(|| friendly_color.filter(|_| friendly).unwrap_or(base_color));
+    let tint =
+        marker_tint.unwrap_or_else(|| friendly_color.filter(|_| friendly).unwrap_or(base_color));
     let rgba = [
         srgb_to_linear(tint[0]),
         srgb_to_linear(tint[1]),
@@ -572,7 +588,9 @@ fn world_objective_draws_with_fallback(
             let slot = usize::from(!is_visible);
             let dist = (m.pos - camera.position).length().fmax(1.0);
             let style = if m.objective {
-                assets.objective[slot].as_ref().or(assets.objective[0].as_ref())
+                assets.objective[slot]
+                    .as_ref()
+                    .or(assets.objective[0].as_ref())
             } else {
                 assets.flag[slot].as_ref().or(assets.flag[0].as_ref())
             };
@@ -591,7 +609,12 @@ fn world_objective_draws_with_fallback(
                     m.friendly,
                     m.pulse,
                 );
-                return Some(render::DrawCmd::overlay(style.mesh, style.texture, rgba, model));
+                return Some(render::DrawCmd::overlay(
+                    style.mesh,
+                    style.texture,
+                    rgba,
+                    model,
+                ));
             }
 
             let tex = match assets.fallback {
@@ -707,7 +730,10 @@ mod tests {
         let own = &ctf.flags[usize::from(team)];
         let enemy = &ctf.flags[usize::from(1 - team)];
         assert_eq!(two_flag_marker(&ctf, own, team), None);
-        assert_eq!(two_flag_marker(&ctf, enemy, team), Some((enemy_home, false)));
+        assert_eq!(
+            two_flag_marker(&ctf, enemy, team),
+            Some((enemy_home, false))
+        );
         let mate = walk
             .sim
             .spawn(&core::unit::UnitSpec::trooper(team, enemy_home))
@@ -783,6 +809,35 @@ mod tests {
         let mut turned = camera;
         turned.yaw += std::f32::consts::PI;
         assert!(flag_timers(&walk, 16.0 / 9.0, Some((&turned, 16.0 / 9.0))).is_empty());
+    }
+
+    #[test]
+    fn quest_eyes_project_the_dropped_flag_marker_and_timer() {
+        let (mut walk, team, _, _) = two_flag_walk();
+        walk.sim.ctf.as_mut().unwrap().flags[usize::from(1 - team)].status =
+            core::sim::FlagStatus::Dropped {
+                timer: 7.2,
+                pickup_cooldown: 0.0,
+            };
+        let camera = walk.camera();
+        let feed = game::event_feed::EventFeed::default();
+        let [left, right] = [-0.033, 0.033].map(|offset| {
+            let eye = render::StereoView {
+                camera: camera.eye(
+                    camera.position + camera.right() * offset,
+                    camera.orientation(),
+                    [-0.7, 0.7, 0.7, -0.7],
+                ),
+                rect: [0, 0, 128, 128],
+            };
+            super::super::stereo_markers(&walk, &feed, &eye)
+        });
+        for markers in [&left, &right] {
+            assert!(markers.hints.iter().any(|hint| hint.flag && hint.on_screen));
+            assert_eq!(markers.flag_timers.len(), 1);
+            assert_eq!(markers.flag_timers[0].seconds, 8);
+        }
+        assert!(left.flag_timers[0].ndc[0] > right.flag_timers[0].ndc[0]);
     }
 
     #[test]

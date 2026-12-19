@@ -333,30 +333,31 @@ mod tests {
     }
 
     #[test]
-    fn cli_overrides_enable_vr_and_force_desktop_recovers() {
-        // This tests override resolution, not platform support: macOS marks the
-        // bundled VR extension unsupported, so mark it supported here.
-        let mut vr = bundled_vr_manifest(true);
-        vr.supported = true;
-        vr.unsupported_reason = None;
-        let reg = ExtensionRegistry::new([vr]);
+    fn cli_vr_respects_platform_support_and_force_desktop_recovers() {
+        let reg = ExtensionRegistry::new([bundled_vr_manifest(true)]);
         let mut profile = ExtensionProfile::default();
 
-        // --vr enables VR even when disabled in profile.
-        let vr_plan = reg
-            .resolve(
-                &profile,
-                &StartupOverrides {
-                    enable: vec![OPENBF_VR_ID.to_string()],
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-        assert_eq!(vr_plan.active, vec![OPENBF_VR_ID]);
-        assert_eq!(
-            vr_plan.display_backend,
-            DisplayBackendSelection::Extension(OPENBF_VR_ID.to_string())
+        // --vr selects the desktop extension. Quest starts its own adapter.
+        let result = reg.resolve(
+            &profile,
+            &StartupOverrides {
+                enable: vec![OPENBF_VR_ID.to_string()],
+                ..Default::default()
+            },
         );
+        if cfg!(any(windows, target_os = "linux")) {
+            let vr_plan = result.unwrap();
+            assert_eq!(vr_plan.active, vec![OPENBF_VR_ID]);
+            assert_eq!(
+                vr_plan.display_backend,
+                DisplayBackendSelection::Extension(OPENBF_VR_ID.to_string())
+            );
+        } else {
+            assert!(matches!(
+                result.unwrap_err().as_slice(),
+                [ResolutionError::Unsupported { id, .. }] if id == OPENBF_VR_ID
+            ));
+        }
 
         // Saved VR enabled in profile -> --desktop recovers to Desktop.
         profile.set_enabled(OPENBF_VR_ID, true);

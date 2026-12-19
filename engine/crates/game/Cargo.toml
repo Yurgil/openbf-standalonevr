@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dev-dependencies]
+openbf_vr = { path = "../openbf_vr" }
 core = { path = "../core", features = ["route-fixtures"] }
 # roster tests read GLBs with gltf::import; the game itself does not.
 gltf = { workspace = true, features = ["import"] }
@@ -27,7 +28,6 @@ render = { path = "../render" }
 ui = { path = "../ui" }
 audio = { path = "../audio" }
 net = { path = "../net" }
-openbf_vr = { path = "../openbf_vr", optional = true }
 glam.workspace = true
 winit.workspace = true
 gilrs.workspace = true
@@ -44,6 +44,18 @@ zune-jpeg = "0.5"
 # Join Game's LAN search asks every network adapter's broadcast address
 # (issue #168): the adapter list and netmasks, which std does not give.
 if-addrs = "0.15.0"
+
+[target.'cfg(not(target_os = "android"))'.dependencies]
+openbf_vr = { path = "../openbf_vr", optional = true }
+
+[target.'cfg(target_os = "android")'.dependencies]
+# The standalone runtime needs the shared backend even without desktop extensions.
+openbf_vr = { path = "../openbf_vr" }
+openxr = { version = "0.22", default-features = false, features = ["linked"] }
+winit = { workspace = true, features = ["android-game-activity"] }
+
+[build-dependencies]
+cc = "1"
 
 # Keeping the display awake during a round (src/main/windowed/idle.rs): the
 # Wayland uses the desktop session's idle service. X11 resets the screen saver.

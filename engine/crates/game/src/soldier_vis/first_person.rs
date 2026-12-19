@@ -2,14 +2,15 @@
 //!
 //! Renders the player's FPM arms and 1st-person weapon model (`re-first-person-arms.md`).
 
-use super::{fire_point, intern_model, SoldierVisuals, UnitVisual, WeaponAsset};
+use super::{fire_point, intern_model, SoldierVisuals, TrackedBodyDraws, UnitVisual, WeaponAsset};
 use crate::assets::{load_skinned_glb, SkinnedAsset};
 use crate::first_person::{
     bone_global, clip_name, frame_scale, model_matrix, run_rate, Chooser, Fire, Input, Motion,
     Playback, CAMERA_BONE, WEAPON_BONE,
 };
 use crate::walk::{TeamTemplate, WalkSim};
-use glam::{Mat4, Vec3};
+use core::sim::TrackedWeaponMount;
+use glam::{Mat3, Mat4, Vec3};
 use render::{Camera, Renderer, SkinnedDrawCmd, SkinnedMeshHandle, TextureHandle};
 use std::collections::HashMap;
 use std::path::Path;
@@ -229,7 +230,7 @@ impl FirstPersonVisuals {
         let Some(u) = walk
             .sim
             .unit(walk.player)
-            .filter(|_| walk.shows_first_person_arms())
+            .filter(|_| walk.shows_first_person_arms() || walk.sim.tracks_infantry(walk.player))
         else {
             self.state = None;
             return;
@@ -328,10 +329,135 @@ impl FirstPersonVisuals {
 }
 
 impl SoldierVisuals {
+    /// The main window's local avatar. Native Quest eyes share this draw list,
+    /// while display extensions submit their own tracked meshes separately.
+    pub fn window_first_person_draws(
+        &self,
+        walk: &WalkSim,
+        camera: &Camera,
+        quest_stereo: bool,
+        tracked_body: Option<TrackedBodyDraws>,
+    ) -> (Vec<SkinnedDrawCmd>, Vec<render::DrawCmd>) {
+        if quest_stereo {
+            if let Some(body) = tracked_body {
+                // The caller has already submitted the saber blades with particles.
+                return (body.body, body.held);
+            }
+            let tracked = walk.sim.tracked_infantry.filter(|_| {
+                walk.sim.tracks_infantry(walk.player)
+                    && walk.sim.unit(walk.player).is_some_and(|u| {
+                        walk.sim.weapon_classes[u.active_weapon().0].uses_tracked_aim()
+                    })
+            });
+            if let Some(input) = tracked {
+                return self.tracked_first_person_draws(walk, input.weapons);
+            }
+        }
+        self.first_person_draws(walk, camera, quest_stereo)
+    }
+
+    pub fn tracked_mount(&self, walk: &WalkSim, class: usize, slot: u8, channel: usize) -> TrackedWeaponMount {
+        let weapon = &walk.sim.weapon_classes[class];
+        let Some(u) = walk.sim.unit(walk.player) else {
+            return TrackedWeaponMount::default();
+        };
+        let mut mount = TrackedWeaponMount::default();
+        let rig = self.asset_for(u.team, u.spec.class).and_then(|asset| asset.tracked_rig.as_ref());
+        let sticky = weapon.thrown.is_some() && weapon.ordnance.sticky.is_some();
+        if let Some(rig) = rig {
+            mount.grip = rig.palm_in_weapon(channel);
+        } else if let Some(arms) = self.fp.class(u.team, u.spec.class)
+            .and_then(|class| class.arms)
+            .and_then(|index| self.fp.arms.get(index))
+            .filter(|_| !sticky)
+        {
+            let skeleton = &arms.asset.skeleton;
+            if let Some((attachment, wrist)) = arms.weapon
+                .zip(skeleton.index_of("bone_r_wrist"))
+            {
+                mount.grip = skeleton.global_bind[attachment].inverse()
+                    .transform_point3(skeleton.global_bind[wrist].w_axis.truncate());
+            }
+        }
+        if sticky {
+            mount.muzzle = mount.grip;
+            return mount;
+        }
+        let name = weapon.flash.as_ref()
+            .map_or(core::flash::DEFAULT_FIRE_POINT, |f| f.fire_point.as_str());
+        if let Some(node) = self
+            .weapon_for(u.team, u.spec.class, slot)
+            .and_then(|asset| asset.nodes.iter().find(|node| node.name.eq_ignore_ascii_case(name)))
+        {
+            mount.muzzle = Vec3::from(node.pos);
+            if let Some([_, up, forward]) = node.axes {
+                let forward = Vec3::from(forward).normalize_or_zero();
+                let right = Vec3::from(up).cross(forward).normalize_or_zero();
+                if forward != Vec3::ZERO && right != Vec3::ZERO {
+                    mount.bore = Mat3::from_cols(right, forward.cross(right), forward);
+                }
+            }
+        }
+        mount
+    }
+
+    pub fn tracked_first_person_draws(
+        &self, walk: &WalkSim, poses: [Option<core::sim::TrackedWeapon>; 2],
+    ) -> (Vec<SkinnedDrawCmd>, Vec<render::DrawCmd>) {
+        let Some(u) = walk.sim.unit(walk.player) else { return Default::default() };
+        let hand = super::in_hand(&walk.sim.weapon_classes, u.active_weapon());
+        let Some(pose) =
+            poses[usize::from(u.active_channel == 1)].filter(|pose| pose.class == hand.class)
+        else {
+            return Default::default();
+        };
+        let Some(at) = walk.sim.tracked_weapon_model(walk.player, pose) else {
+            return Default::default();
+        };
+        let mut draws = Vec::new();
+        if let Some(gun) = self
+            .weapon_for(u.team, u.spec.class, hand.slot)
+            .filter(|_| !hand.hidden)
+        {
+            gun.part_draws(at, &mut draws);
+        }
+        let mut skinned = Vec::new();
+        if let Some(state) = self.fp.state.as_ref()
+            .filter(|s| s.unit == (walk.player.index as usize, u.gen))
+        {
+            let arms = &self.fp.arms[state.arms];
+            if let Some(bone) = arms.weapon {
+                let attach = bone_global(&arms.asset.skeleton, &state.palette, bone);
+                let model = at * attach.inverse();
+                Self::push_arms(&mut skinned, arms, state, model);
+            }
+        }
+        (skinned, draws)
+    }
+
+    fn push_arms(skinned: &mut Vec<SkinnedDrawCmd>, arms: &FpArms, state: &FpState, model: Mat4) {
+        for (mesh, tex, layer) in &arms.meshes {
+            skinned.push(SkinnedDrawCmd {
+                mesh: *mesh,
+                texture: *tex,
+                color: [1.0; 4],
+                model,
+                palette: state.palette.clone().into(),
+                layer: *layer,
+                light: render::LightPath::Character,
+                lit: Some(crate::point_light::soldier_sphere(
+                    model.transform_point3(Vec3::ZERO),
+                )),
+                framed: true,
+            });
+        }
+    }
+
     pub fn first_person_draws(
         &self,
         walk: &WalkSim,
         camera: &Camera,
+        stereo: bool,
     ) -> (Vec<SkinnedDrawCmd>, Vec<render::DrawCmd>) {
         let mut skinned = Vec::new();
         let mut draws = Vec::new();
@@ -352,7 +478,14 @@ impl SoldierVisuals {
             return (skinned, draws);
         };
         let hand = self.hand_of(u, &walk.sim.weapon_classes);
-        let (gun, _) = class.weapon_of(hand.slot);
+        let weapon = if stereo {
+            self.weapon_for(u.team, u.spec.class, hand.slot)
+        } else {
+            class
+                .weapon_of(hand.slot)
+                .0
+                .and_then(|gun| self.fp.weapons.get(gun))
+        };
         let skel = &a.asset.skeleton;
         let eye = camera.view().inverse();
         let model = model_matrix(
@@ -361,22 +494,8 @@ impl SoldierVisuals {
             class.bf2,
             frame_scale(camera.fov_y, class.bf2),
         );
-        for (mesh, tex, layer) in &a.meshes {
-            skinned.push(SkinnedDrawCmd {
-                mesh: *mesh,
-                texture: *tex,
-                color: [1.0; 4],
-                model,
-                palette: state.palette.clone().into(),
-                layer: *layer,
-                light: render::LightPath::Character,
-                lit: Some(crate::point_light::soldier_sphere(
-                    model.transform_point3(Vec3::ZERO),
-                )),
-                framed: true,
-            });
-        }
-        if let (Some(bone), Some(weapon)) = (a.weapon, gun.and_then(|g| self.fp.weapons.get(g))) {
+        Self::push_arms(&mut skinned, a, state, model);
+        if let (Some(bone), Some(weapon)) = (a.weapon, weapon) {
             let at: Mat4 = model * bone_global(skel, &state.palette, bone);
             if !hand.hidden {
                 weapon.part_draws(at, &mut draws);
@@ -393,6 +512,222 @@ impl SoldierVisuals {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn first_person_fixture() -> (SoldierVisuals, WalkSim) {
+        let mut team = TeamTemplate::default_trooper();
+        team.classes[0].weapon_geometry = Some("world_rifle".into());
+        team.classes[0].held_models = vec![(1, Some("world_pistol".into())), (2, None)];
+        let mut vis = SoldierVisuals::load_cpu(
+            Path::new("missing_weapon_assets"),
+            "bf2",
+            &[team.clone(), team],
+        );
+        let part = (
+            render::MeshHandle::default(),
+            None,
+            render::DrawLayer::Opaque,
+            None,
+        );
+        for (weapon, muzzle_z) in vis.weapons.iter_mut().zip([0.6, 0.3]) {
+            weapon.parts.push(part);
+            weapon.nodes.push(manifest::ManifestHardpoint {
+                name: core::flash::DEFAULT_FIRE_POINT.into(),
+                pos: [0.0, 0.0, muzzle_z],
+                axes: None,
+            });
+        }
+        vis.fp.weapons.push(WeaponAsset {
+            parts: vec![part; 2],
+            ..Default::default()
+        });
+        let mut arms = arms();
+        arms.weapon = Some(0);
+        vis.fp.arms.push(arms);
+        vis.fp.classes[0][0].arms = Some(0);
+        vis.fp.classes[0][0].primary.0 = Some(0);
+
+        let ground = core::heightfield::Heightfield {
+            size: 2,
+            unit: 200.0,
+            offset_x: 100.0,
+            offset_z: 100.0,
+            heights: vec![0.0; 4],
+        };
+        let mut walk = WalkSim::new(7, Vec3::ZERO, Some(ground));
+        let player = walk.player.index as usize;
+        walk.sim.units[player].first_person = true;
+        (vis, walk)
+    }
+
+    #[test]
+    fn stereo_draws_and_tracked_muzzle_use_the_active_world_weapon() {
+        let (mut vis, mut walk) = first_person_fixture();
+        let player = walk.player.index as usize;
+        for (slot, muzzle_z, draws) in [(0, 0.6, 1), (1, 0.3, 1), (2, 0.0, 0)] {
+            walk.sim.units[player].weapon_slot = slot;
+            vis.fp.update(&walk, core::TICK_DT, &[]);
+            let mount = vis.tracked_mount(&walk, 0, slot, 0);
+            assert_eq!(mount.muzzle.z, muzzle_z);
+            let pose = core::sim::TrackedWeapon {
+                class: 0,
+                grip: Vec3::ZERO,
+                aim: glam::Quat::IDENTITY,
+                mount,
+                arm: None,
+            };
+            let camera = walk.camera();
+            let (_, tracked) = vis.tracked_first_person_draws(&walk, [Some(pose), None]);
+            assert_eq!(tracked.len(), draws);
+            assert_eq!(vis.first_person_draws(&walk, &camera, true).1.len(), draws);
+            assert_eq!(vis.first_person_draws(&walk, &camera, false).1.len(), 2);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires a headless GPU to allocate a skinned mesh"]
+    fn quest_frame_uses_the_prepared_body_and_held_weapon_instead_of_flat_arms() {
+        let (mut vis, walk) = first_person_fixture();
+        let mut renderer = Renderer::new_headless(32, 32).expect("headless GPU");
+        let mesh = renderer
+            .add_skinned_mesh(&render::SkinnedMeshData {
+                positions: &[[0.0, 0.0, 0.0], [0.2, 0.0, 0.0], [0.0, 0.2, 0.0]],
+                normals: &[[0.0, 0.0, 1.0]; 3],
+                uvs: &[[0.0; 2]; 3],
+                colors: None,
+                joints: &[[0; 4]; 3],
+                weights: &[[1.0, 0.0, 0.0, 0.0]; 3],
+                indices: &[0, 1, 2],
+            })
+            .unwrap();
+        vis.fp.arms[0]
+            .meshes
+            .push((mesh, None, render::DrawLayer::Opaque));
+        vis.fp.update(&walk, core::TICK_DT, &[]);
+        let camera = walk.camera();
+        let (mut body, _) = vis.first_person_draws(&walk, &camera, false);
+        let (_, mut held) = vis.first_person_draws(&walk, &camera, true);
+        let body_at = Mat4::from_translation(Vec3::new(5.0, 1.0, 0.0));
+        let held_at = Mat4::from_translation(Vec3::new(5.5, 1.5, 0.0));
+        body[0].model = body_at;
+        held[0].model = held_at;
+        let tracked = TrackedBodyDraws {
+            body,
+            held,
+            ..Default::default()
+        };
+        let (body, held) = vis.window_first_person_draws(&walk, &camera, true, Some(tracked));
+        assert_eq!(body.len(), 1);
+        assert_eq!(body[0].model, body_at);
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].model, held_at);
+    }
+
+    #[test]
+    fn quest_unrigged_weapon_uses_the_tracked_muzzle_not_the_camera() {
+        use core::sim::{buttons, Event, PadState, TrackedInfantry, TrackedWeapon};
+        use glam::Quat;
+
+        let (mut vis, mut walk) = first_person_fixture();
+        vis.fp.update(&walk, core::TICK_DT, &[]);
+        let player = walk.player;
+        let eye = walk.sim.unit(player).unwrap().tracked_eye_origin();
+        let rifle = &mut walk.sim.weapon_classes[0];
+        rifle.posture_spread = [[0.0; 3]; 3];
+        rifle.spread_per_shot = 0.0;
+        rifle.spread_threshold = 0.0;
+        rifle.spread_limit = 0.0;
+        rifle.pitch_spread = 0.0;
+        rifle.yaw_spread = 0.0;
+        rifle.shot_tilts.clear();
+        let pose = TrackedWeapon {
+            class: 0,
+            // The horizontal test ray runs through the target's standing body.
+            grip: Vec3::new(0.25, 1.0 - eye.y, -0.18),
+            aim: Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
+            mount: vis.tracked_mount(&walk, 0, 0, 0),
+            arm: None,
+        };
+        walk.sim.tracked_infantry = Some(TrackedInfantry {
+            unit: player,
+            eye_offsets: None,
+            weapons: [Some(pose), None],
+            support_wrist: None,
+            trigger_enabled: [true, false],
+        });
+        let camera = walk.camera();
+        let (_, flat) = vis.window_first_person_draws(&walk, &camera, false, None);
+        let (_, tracked) = vis.window_first_person_draws(&walk, &camera, true, None);
+        let input = walk.sim.tracked_infantry.take();
+        let (_, untracked) = vis.window_first_person_draws(&walk, &camera, true, None);
+
+        // Restore the same input and shoot at a target off the camera's axis.
+        walk.sim.tracked_infantry = input;
+        let model = walk.sim.tracked_weapon_model(player, pose).unwrap();
+        let muzzle = model.transform_point3(pose.mount.muzzle);
+        let target = walk
+            .sim
+            .spawn(&core::unit::UnitSpec::trooper(1, muzzle.with_y(0.0) - Vec3::X * 6.0))
+            .unwrap();
+        let pad = PadState {
+            buttons: buttons::FIRST_PERSON | buttons::FIRE,
+            ..PadState::default()
+        };
+        let neutral = PadState {
+            buttons: buttons::FIRST_PERSON,
+            ..PadState::default()
+        };
+        let clip = walk.sim.unit(player).unwrap().weapon.clip;
+        walk.sim.tracked_infantry.as_mut().unwrap().trigger_enabled[0] = false;
+        walk.sim.step(&[pad]);
+        assert_eq!(walk.sim.unit(player).unwrap().weapon.clip, clip);
+        assert!(!walk.sim.events.iter().any(|e| {
+            matches!(e, Event::Shot { unit, .. } if *unit == player)
+        }));
+        walk.sim.step(&[neutral]);
+        walk.sim.tracked_infantry.as_mut().unwrap().trigger_enabled[0] = true;
+        walk.sim.step(&[pad]);
+        assert_eq!(walk.sim.unit(player).unwrap().weapon.clip, clip - 1);
+        let (origin, dir) = walk
+            .sim
+            .events
+            .iter()
+            .find_map(|event| match *event {
+                Event::Shot { unit, origin, dir, .. } if unit == player => Some((origin, dir)),
+                _ => None,
+            })
+            .expect("the tracked trigger emitted a shot");
+        assert!(origin.abs_diff_eq(muzzle, 1e-4));
+        assert!(dir.dot(model.z_axis.truncate()) > 0.999);
+        assert!(
+            walk.sim.unit(target).unwrap().bolt_hit(origin, dir, 8.0).is_some(),
+            "test shot from {origin} along {dir} must intersect the target's bolt prims"
+        );
+        let hit = |sim: &core::sim::Sim| {
+            sim.events.iter().any(|e| matches!(e,
+                Event::Hit { shooter, victim, direct: true, .. }
+                    if *shooter == player && *victim == target
+            ))
+        };
+        for _ in 0..20 {
+            if hit(&walk.sim) {
+                break;
+            }
+            walk.sim.step(&[neutral]);
+        }
+        assert!(
+            hit(&walk.sim),
+            "the tracked shot must hit the off-axis target at tick {}",
+            walk.sim.tick
+        );
+        assert_eq!(flat.len(), 2);
+        assert_eq!(tracked.len(), 1);
+        assert_eq!(
+            untracked.len(), 1,
+            "Quest stereo without tracking uses the world weapon"
+        );
+        assert_eq!(tracked[0].model, model);
+        assert_ne!(tracked[0].model, untracked[0].model);
+    }
 
     fn arms() -> FpArms {
         FpArms {
@@ -532,7 +867,7 @@ mod tests {
             ..Camera::default()
         };
         assert!((frame_scale(camera.fov_y, false) - 1.0).abs() > 0.1);
-        let (_, gun) = vis.first_person_draws(&walk, &camera);
+        let (_, gun) = vis.first_person_draws(&walk, &camera, false);
         assert!(!gun.is_empty());
         assert!(gun.iter().all(|d| d.framed));
     }

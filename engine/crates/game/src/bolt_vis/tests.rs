@@ -1030,6 +1030,7 @@ fn a_modelled_walker_round_draws_only_as_its_model() {
         weapon_class: class as u32,
         origin: b.pos,
         dir: b.vel.normalize(),
+        trigger: None,
     });
     walk.sim.bolts.push(b);
     let mut vis = BoltVis::default();

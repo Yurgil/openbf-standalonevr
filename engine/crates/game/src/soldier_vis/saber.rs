@@ -309,6 +309,28 @@ impl SoldierVisuals {
         }
     }
 
+    pub(super) fn held_saber_hilts(
+        &self,
+        walk: &WalkSim,
+        index: usize,
+        at: impl Fn(&str) -> Option<Mat4>,
+        out: &mut Vec<render::DrawCmd>,
+    ) {
+        let u = &walk.sim.units[index];
+        let Some(visual) = self.saber_visual(u.team, u.spec.class) else {
+            return;
+        };
+        let flying = self.flying_transform(walk, index).is_some();
+        for (bone, hilt) in &visual.hilts {
+            if flying && bone.eq_ignore_ascii_case("hp_weapons") {
+                continue;
+            }
+            if let Some(model) = at(bone) {
+                hilt.part_draws(model, out);
+            }
+        }
+    }
+
     pub fn saber_hilts(&self, walk: &WalkSim) -> Vec<render::DrawCmd> {
         let mut out = Vec::new();
         for (i, u) in walk.sim.units.iter().enumerate() {
@@ -350,6 +372,33 @@ impl SoldierVisuals {
             }
         }
         out
+    }
+
+    /// B2 00344a50 uses the shared capped ribbon, white before GS halving,
+    /// with authored half-widths and one sheet for the core and halo.
+    pub(super) fn held_saber_edges(
+        &self,
+        walk: &WalkSim,
+        index: usize,
+        at: impl Fn(&str) -> Option<Mat4>,
+        out: &mut Vec<ParticleDraw>,
+    ) {
+        let u = &walk.sim.units[index];
+        let Some(visual) = self.saber_visual(u.team, u.spec.class) else {
+            return;
+        };
+        let hidden = u.weapon.melee.as_ref().map_or(0, |s| s.hidden_edges);
+        let flying = self.flying_transform(walk, index).is_some();
+        for (edge, binding) in visual.bindings.iter().enumerate() {
+            if !core::hero_weapon::blade_visible(hidden, edge)
+                || (flying && binding.blade.bone.eq_ignore_ascii_case("hp_weapons"))
+            {
+                continue;
+            }
+            if let Some(model) = at(&binding.blade.bone) {
+                edge_draws(visual, edge, binding, model, out);
+            }
+        }
     }
 
     /// B2 00344a50 uses the shared capped ribbon, white before GS halving,

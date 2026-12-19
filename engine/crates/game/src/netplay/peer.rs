@@ -371,6 +371,8 @@ pub struct FrameReport {
     pub applied: Vec<(u32, Applied)>,
     /// This frame reported `CaughtUp` at this tick.
     pub caught_up: Option<u32>,
+    /// The input clock took the frame's sample, even if no input tick closed.
+    pub sampled_input: bool,
     /// The input ticks this frame sent, oldest first.
     pub submitted: Vec<PadState>,
     /// The host: its game was replaced by its replay this frame (the
@@ -1586,12 +1588,13 @@ impl Peer {
             }
         }
         if self.mode == Mode::Playing {
+            report.sampled_input = true;
             let (depth, starved) = link.pacing();
             self.pacer.feedback(depth, starved);
             self.pacer.slack(link.slack_us());
             let view_tick = u32::try_from(walk.sim.tick).unwrap_or(u32::MAX);
             let input_dt = dt.fmin(MAX_INPUT_FRAME_S);
-            let pad = pads.first().copied().unwrap_or_default();
+            let pad = net::bundle::strip_tracked_inputs(pads.first().copied().unwrap_or_default());
             let sent = self.pacer.frame(input_dt, pad);
             // The further locals' ticks: their pacers follow local 0's clock,
             // so each sends as many (module rules); a count that still
@@ -1600,7 +1603,7 @@ impl Peer {
             for (k, q) in self.extra.iter_mut().enumerate() {
                 q.pacer.feedback(depth, starved);
                 q.pacer.slack(link.slack_us());
-                let own = pads.get(k + 1).copied().unwrap_or_default();
+                let own = net::bundle::strip_tracked_inputs(pads.get(k + 1).copied().unwrap_or_default());
                 let mut ticks = q.pacer.frame(input_dt, own);
                 debug_assert_eq!(
                     ticks.len(),

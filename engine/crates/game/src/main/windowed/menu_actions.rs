@@ -84,6 +84,7 @@ pub(super) fn persist_host(
         MenuAction::SetFpsCounter(v) => profile.settings.fps_counter = v as u8,
         MenuAction::SetNetworkMeter(on) => profile.settings.network_meter = on,
         MenuAction::SetAutoQuality(on) => profile.settings.auto_quality = on,
+        MenuAction::SetQuestStereo(on) => profile.settings.quest_stereo = on,
         MenuAction::ToggleTerrainLod => {
             profile.settings.terrain_lod = !profile.settings.terrain_lod
         }

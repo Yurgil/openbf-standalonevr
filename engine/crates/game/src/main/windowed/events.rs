@@ -3,10 +3,10 @@
 use super::spawn_feedback::draw_snapshot_notice;
 use super::tick_hook::{TickHook, TickState};
 use super::{
-    apply_pause_action, autopilot_pad, hud_model_for_view, hud_title, lan, mouse, note_sounds,
-    rain_splashes, record_round, spawn_model, start_take, stats_pages, tracked_velocity,
-    walk_draws, window_attributes, window_size_env, world_objective_draws, App, Arc, DrawCmd,
-    PadState, Screen, CLEAR,
+    apply_pause_action, autopilot_pad, hud_title, lan, mouse, note_sounds, rain_splashes,
+    record_round, spawn_model, start_take, stats_pages, tracked_velocity, walk_draws,
+    window_attributes, window_size_env, world_objective_draws, App, Arc, DrawCmd, PadState,
+    Renderer, Screen, CLEAR,
 };
 use core::fmath::FloatExt;
 
@@ -88,12 +88,29 @@ impl App {
 
 impl winit::application::ApplicationHandler for App {
     fn resumed(&mut self, event_loop: &winit::event_loop::ActiveEventLoop) {
-        if self.window.is_some() || self.closing {
+        if self.closing {
+            return;
+        }
+        if self.window.is_some() {
+            #[cfg(target_os = "android")]
+            if let Some(renderer) = &mut self.renderer {
+                if let Err(error) = renderer.resume_surface() {
+                    game::android_log(&format!("Surface resume failed: {error}"));
+                    event_loop.exit();
+                    return;
+                }
+                self.last = std::time::Instant::now();
+                event_loop.set_control_flow(winit::event_loop::ControlFlow::Poll);
+                if let Some(window) = &self.window {
+                    window.request_redraw();
+                }
+                game::android_log("Resumed the OpenBF surface");
+            }
             return;
         }
         // Issue #172: the saved display mode, unless a size is forced.
         self.display.exclusive = super::display::exclusive_supported(event_loop);
-        self.display.forced = window_size_env().is_some();
+        self.display.forced = cfg!(target_os = "android") || window_size_env().is_some();
         let mode = self.shown_window_mode();
         let fullscreen = super::display::fullscreen_for(
             mode,
@@ -112,9 +129,16 @@ impl winit::application::ApplicationHandler for App {
         );
         self.display_opened(mode);
         self.idle = Some(super::idle::IdleInhibit::new(&window));
-        let mut renderer = match self.renderer_for_window(window.clone()) {
+        #[cfg(not(target_os = "android"))]
+        let renderer = self.renderer_for_window(window.clone());
+        #[cfg(target_os = "android")]
+        let renderer = match self.xr.as_ref() {
+            Some(xr) => xr.renderer(window.clone()),
+            None => self.renderer_for_window(window.clone()),
+        };
+        let mut renderer = match renderer {
             Ok(renderer) => {
-                crate::extensions_host::clear_startup_error(&self.data_dir);
+                super::super::extensions_host::clear_startup_error(&self.data_dir);
                 renderer
             }
             Err(error) => {
@@ -124,11 +148,40 @@ impl winit::application::ApplicationHandler for App {
                 return;
             }
         };
+        #[cfg(target_os = "android")]
+        {
+            let info = renderer.adapter_info();
+            let (width, height) = renderer.size();
+            game::android_log(&format!(
+                "OpenBF renderer: {} {:?}, {width}x{height} {:?}",
+                info.name,
+                info.backend,
+                renderer.surface_format(),
+            ));
+            if std::env::var("OPENBF_GPU_TIMING").as_deref() == Ok("1") {
+                let features = renderer.device().features();
+                let timing = if features.contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES) {
+                    "inside passes"
+                } else if renderer.gpu_timing_on() {
+                    "between passes"
+                } else {
+                    "unavailable"
+                };
+                game::android_log(&format!("Quest GPU timing: {timing}"));
+            }
+        }
         self.overlay = Some(ui::overlay::EguiOverlay::new(
             &window,
             renderer.device(),
             renderer.surface_format(),
         ));
+        #[cfg(target_os = "android")]
+        if self.xr.is_some() {
+            let (width, height) = renderer.size();
+            if let Some(overlay) = &mut self.overlay {
+                overlay.set_surface_size([width, height]);
+            }
+        }
         // Every egui text in the menu face (`ui::typography`).
         if let Some(overlay) = &self.overlay {
             let face = game::hud_feed::menu_face(&self.assets_dir);
@@ -254,9 +307,46 @@ impl winit::application::ApplicationHandler for App {
         self.last = std::time::Instant::now();
     }
 
+    #[cfg(target_os = "android")]
+    fn suspended(&mut self, event_loop: &winit::event_loop::ActiveEventLoop) {
+        event_loop.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(
+            std::time::Instant::now() + std::time::Duration::from_millis(40),
+        ));
+        self.keys_held = 0;
+        self.keys_tapped = 0;
+        self.prev_menu_buttons = 0;
+        self.kbm.release_keys();
+        {
+            self.quest_view.reset();
+            self.step_quest_pointer(None);
+        }
+        if self.xr.is_some() {
+            self.read_touch(Default::default());
+        }
+        if let Some(renderer) = &mut self.renderer {
+            renderer.suspend_surface();
+            game::android_log("Released the OpenBF surface on suspend");
+        }
+    }
+
     /// A close asked for during the events (a Quit, a failure, the
     /// console's close) runs here, once the events are handled.
     fn about_to_wait(&mut self, event_loop: &winit::event_loop::ActiveEventLoop) {
+        #[cfg(target_os = "android")]
+        if let Some(xr) = &self.xr {
+            if let Err(error) = xr.poll() {
+                game::android_log(&format!("OpenXR: {error}"));
+                self.request_close(super::CloseReason::Error);
+            } else if self
+                .renderer
+                .as_ref()
+                .is_some_and(Renderer::surface_suspended)
+            {
+                event_loop.set_control_flow(winit::event_loop::ControlFlow::WaitUntil(
+                    std::time::Instant::now() + std::time::Duration::from_millis(40),
+                ));
+            }
+        }
         if super::close::console_close_requested() {
             self.request_close(super::CloseReason::Console);
         }
@@ -431,6 +521,57 @@ impl winit::application::ApplicationHandler for App {
                 self.note_window_size("resized");
             }
             WindowEvent::RedrawRequested => {
+                #[cfg(target_os = "android")]
+                if self
+                    .renderer
+                    .as_ref()
+                    .is_some_and(Renderer::surface_suspended)
+                {
+                    return;
+                }
+                #[cfg(target_os = "android")]
+                let mut xr_frame = if let Some(xr) = &self.xr {
+                    match xr.begin() {
+                        Ok(Some((frame, sample))) => {
+                            self.read_touch(sample);
+                            if !frame.visible {
+                                self.touch_hero.suspend();
+                                self.touch_battle_map.sample(
+                                    false,
+                                    None,
+                                    self.touch.button_state(gilrs::Button::North),
+                                    None,
+                                );
+                                self.touch_orders.sample(None, None, self.touch.right_stick());
+                                self.step_quest_pointer(None);
+                                self.last = std::time::Instant::now();
+                                if let Some(window) = &self.window {
+                                    window.request_redraw();
+                                }
+                                return;
+                            }
+                            Some(frame)
+                        }
+                        Ok(None) => {
+                            self.read_touch(Default::default());
+                            self.last = std::time::Instant::now();
+                            std::thread::sleep(std::time::Duration::from_millis(12));
+                            if let Some(window) = &self.window {
+                                window.request_redraw();
+                            }
+                            return;
+                        }
+                        Err(error) => {
+                            game::android_log(&format!("OpenXR: {error}"));
+                            event_loop.exit();
+                            return;
+                        }
+                    }
+                } else {
+                    None
+                };
+                #[cfg(target_os = "android")]
+                let touch_sampled_at = std::time::Instant::now();
                 if let Err(error) = self.begin_display_ext_frame() {
                     self.failure = Some(error);
                     event_loop.exit();
@@ -451,6 +592,10 @@ impl winit::application::ApplicationHandler for App {
                 }
                 self.sync_audio_levels();
                 self.queue_battle_movies();
+                #[cfg(target_os = "android")]
+                if self.xr.is_some() {
+                    self.sample_touch_hero(touch_sampled_at);
+                }
                 // The renderer's animation clock, for UV-scrolling materials
                 // (a map's water). Wrapped so `uv + velocity * time` keeps
                 // its f32 precision in a long session — see Renderer::time.
@@ -471,6 +616,10 @@ impl winit::application::ApplicationHandler for App {
                 let awake = super::idle::wants_idle_inhibit(self.in_battle(), self.paused);
                 if let Some(idle) = self.idle.as_mut() {
                     idle.set(awake);
+                }
+                #[cfg(target_os = "android")]
+                if matches!(self.screen, Screen::Shell | Screen::Lobby) {
+                    self.step_quest_pointer(xr_frame.as_ref().filter(|_| self.touch_armed));
                 }
                 if matches!(self.screen, Screen::Shell) {
                     self.redraw_shell_timed(dt);
@@ -538,6 +687,30 @@ impl winit::application::ApplicationHandler for App {
                 let mut hud: Option<ui::hud::HudModel> = None;
                 let mut credits_handoff = false;
                 let mut spawn: Option<ui::spawn::SpawnModel> = None;
+                #[cfg(target_os = "android")]
+                let mut eyes = None;
+                #[cfg(not(target_os = "android"))]
+                let eyes: Option<[render::StereoView; 2]> = None;
+                #[cfg(target_os = "android")]
+                let mut stereo_aim_point = None;
+                #[cfg(not(target_os = "android"))]
+                let stereo_aim_point = None;
+                #[cfg(target_os = "android")]
+                let mut peripheral_hud_size = None;
+                #[cfg(not(target_os = "android"))]
+                let peripheral_hud_size = None;
+                #[cfg(target_os = "android")]
+                let mut stereo_first_person = false;
+                #[cfg(not(target_os = "android"))]
+                let stereo_first_person = false;
+                #[cfg(target_os = "android")]
+                let mut eye_markers = None;
+                #[cfg(not(target_os = "android"))]
+                let eye_markers: Option<[game::hud_feed::EyeMarkers; 2]> = None;
+                #[cfg(target_os = "android")]
+                let mut magazine = None;
+                #[cfg(not(target_os = "android"))]
+                let magazine = None;
                 // A death camera or a dead rider's held seat view is up.
                 let icons = self.current_icons();
                 // Debug splitscreen (`--local-players`, issue #194): the views' cells in the
@@ -657,10 +830,31 @@ impl winit::application::ApplicationHandler for App {
                 if let Some(sounds) = self.sounds.as_mut() {
                     sounds.advance_menu_clock(elapsed);
                 }
+                let editing_hud =
+                    self.paused && self.pause_menu.page == ui::menu::PausePage::HudLayout;
+                let mut save_hud_editor = false;
+                if editing_hud {
+                    let editor = self.hud_editor.get_or_insert_with(|| {
+                        ui::hud_layout::Editor::new(self.profile.settings.vr_hud_layout.clone())
+                    });
+                    const ADJUST: u32 = game::kbm::MENU_ADJUST_LEFT | game::kbm::MENU_ADJUST_RIGHT;
+                    let adjust =
+                        edges | self.pause_repeat.step(self.prev_menu_buttons & ADJUST, dt);
+                    save_hud_editor = editor.step(ui::menu::MenuInput {
+                        up: edges & 1 != 0,
+                        down: edges & 2 != 0,
+                        left: adjust & (4 | game::kbm::MENU_ADJUST_LEFT) != 0,
+                        right: adjust & (8 | game::kbm::MENU_ADJUST_RIGHT) != 0,
+                        confirm: edges & 16 != 0,
+                        back: edges & (32 | 64) != 0,
+                    });
+                } else {
+                    self.hud_editor = None;
+                }
                 // Split: Start from an unseated pad opens nothing; the opener owns the menu.
                 let opener = split_on.then(|| self.pause_opener(self.key_menu_edges & 64 != 0));
                 let start = edges & 64 != 0 && (self.paused || !matches!(opener, Some(None)));
-                if self.walk.is_some() && self.controls.is_none() && start {
+                if self.walk.is_some() && self.controls.is_none() && start && !editing_hud {
                     if !self.pause_menu.class_picker {
                         self.paused = !self.paused;
                         if self.paused {
@@ -699,6 +893,13 @@ impl winit::application::ApplicationHandler for App {
                 // Split draws the same Game Menu as single player, over the whole window
                 // (`game::split_ui`).
                 let native_pause = self.hud_view.as_ref().is_some_and(|v| v.can_draw_pause());
+                #[cfg(target_os = "android")]
+                if self.xr.is_some() {
+                    let pointing = self.paused && native_pause && !editing_hud;
+                    self.step_quest_pointer(
+                        xr_frame.as_ref().filter(|_| pointing && self.touch_armed),
+                    );
+                }
                 // Split: each player's own prompt icons, and the menu's are its opener's.
                 let split_icons = if split_on {
                     self.split_icons()
@@ -798,6 +999,39 @@ impl winit::application::ApplicationHandler for App {
                         );
                     }
                 }
+                let battle_frozen = self.frozen();
+                #[cfg(target_os = "android")]
+                if self.xr.is_some() {
+                    let touch_play = self.touch_armed
+                        && !self.loading_pad_blocked
+                        && !self.autopilot
+                        && !self.paused
+                        && !popup_up
+                        && !battle_frozen
+                        && self.can_grab();
+                    let walk = self.walk.as_ref().map(|(walk, _)| walk.as_ref());
+                    let map_enabled = touch_play
+                        && self.hud_view.is_some()
+                        && !self.cheats.hud_hidden
+                        && walk.is_some_and(|walk| walk.minimap.is_some());
+                    self.touch_battle_map.sample(
+                        map_enabled,
+                        self.touch.right_thumbrest_state(),
+                        self.touch.button_state(gilrs::Button::North),
+                        self.touch.y_changed_at_ns(),
+                    );
+                    let order_mode = walk
+                        .filter(|_| touch_play)
+                        .and_then(super::touch_orders::OrderMode::current);
+                    self.touch_orders.sample(
+                        order_mode,
+                        self.touch.left_thumbrest_state(),
+                        self.touch.right_stick(),
+                    );
+                }
+                let round_end_can_advance = self.round_end_can_advance();
+                #[cfg(target_os = "android")]
+                let mut quest_grips = None;
                 // Split: every player's own pad was sampled this frame (their boards follow it).
                 let mut split_sampled = false;
                 let camera = if self.walk.is_some() {
@@ -806,6 +1040,63 @@ impl winit::application::ApplicationHandler for App {
                     if !split_on || split_keyboard {
                         self.step_spawn_pointer(dt);
                     }
+                    #[cfg(target_os = "android")]
+                    let (quest_tracking, hand_samples, mut quest_input) = {
+                        let walk = &self.walk.as_ref().unwrap().0;
+                        let quest_stereo = xr_frame.as_ref().filter(|_| {
+                            self.profile.settings.quest_stereo
+                                && self.touch.focused != 0
+                                && !self.paused
+                                && walk.sim.outcome.is_none()
+                                && walk.sim.unit(walk.player).is_some_and(|u| {
+                                    let slot = usize::from(u.spec.player_slot.unwrap_or(0));
+                                    let class_screen = !campaign_popup_up
+                                        && walk.sim.spawn_stage.get(slot)
+                                            == Some(&core::sim::SpawnStage::Alive);
+                                    u.alive && !class_screen
+                                })
+                        });
+                        // A scripted popup freezes the simulation and its gameplay
+                        // pad, but the headset and held weapons still move.
+                        let tracking_during_popup = campaign_popup_up
+                            && self.campaign_map.is_none()
+                            && self.touch_armed;
+                        let quest_infantry = quest_stereo.filter(|_| {
+                            self.profile.settings.viewpoint.is_first()
+                                && ((!popup_up && !battle_frozen) || tracking_during_popup)
+                                && self.netplay.is_none()
+                                && walk
+                                    .sim
+                                    .unit(walk.player)
+                                    .is_some_and(|u| u.can_use_first_person_view())
+                        });
+                        let tracking = quest_stereo
+                            .and_then(|frame| self.quest_view.tracking(Some(frame), true));
+                        let hands = quest_infantry
+                            .filter(|_| tracking.is_some())
+                            .map(|frame| frame.hands())
+                            .unwrap_or_default();
+                        let grips = tracking.map_or([None; 2], |frame| frame.grips(hands));
+                        let mut input = quest_infantry.and_then(|_| {
+                            super::quest_view::infantry(
+                                walk,
+                                self.soldier_vis.as_ref(),
+                                tracking,
+                                hands,
+                                grips,
+                            )
+                        });
+                        self.quest_view.support_grip.update(
+                            self.touch.pressed(gilrs::Button::LeftTrigger),
+                            walk,
+                            self.soldier_vis
+                                .as_ref()
+                                .filter(|_| !self.loading_pad_blocked && !self.autopilot),
+                            input.as_mut().map(|(input, _)| input),
+                            grips[1].map(|grip| grip.w_axis.truncate()),
+                        );
+                        (tracking, hands, input)
+                    };
                     // OpenBF VR drives one player's view: never a split battle's.
                     let ext_infantry = self.netplay.is_none()
                         && !split_on
@@ -1009,6 +1300,13 @@ impl winit::application::ApplicationHandler for App {
                         None => pad,
                     };
                     let paused = self.paused;
+                    #[cfg(target_os = "android")]
+                    let touch_fire_hands =
+                        if self.xr.is_some() && self.profile.settings.rumble_on_fire {
+                            game::rumble::TouchFireHands::from_mapping(self.touch_mapping())
+                        } else {
+                            Default::default()
+                        };
                     // Split: the Game Menu names its owner by profile name: the opener, or
                     // whoever it passed to once the opener's pad is gone.
                     let paused_by = self.paused_by_line(menu_owner, menu_driver);
@@ -1029,11 +1327,32 @@ impl winit::application::ApplicationHandler for App {
                     if ext_infantry {
                         pad.fire_lag = 0;
                     }
+                    #[cfg(target_os = "android")]
+                    let pad = {
+                        if !self.profile.settings.viewpoint.is_first() {
+                            quest_input = None;
+                        }
+                        let hands = quest_input.map(|_| {
+                            hand_samples.map(|[grip, aim]| grip.tracked != 0 && aim.tracked != 0)
+                        });
+                        let (pad, enabled) = self.quest_view.infantry_pad(
+                            pad,
+                            hands,
+                            quest_input.map_or([false; 2], |(_, routed)| routed),
+                            quest_input.is_some_and(|(input, _)| input.support_wrist.is_some()),
+                            campaign_popup_up,
+                        );
+                        walk.sim.tracked_infantry = quest_input.map(|(mut input, _)| {
+                            input.trigger_enabled = enabled;
+                            input
+                        });
+                        pad
+                    };
                     let mut stuck_alarm = false;
                     let mut look = PadState::default();
                     if paused && binding_menu {
                         // The controls editor consumed the frame's menu input above.
-                    } else if paused {
+                    } else if paused && !editing_hud {
                         if self.netplay.is_none()
                             && !self.audio.as_ref().is_some_and(|a| a.game_paused())
                         {
@@ -1094,6 +1413,8 @@ impl winit::application::ApplicationHandler for App {
                             auto_quality: self.profile.settings.auto_quality,
                             window_mode: self.display.shown(self.profile.settings.window_mode),
                             exclusive_fullscreen: self.display.exclusive,
+                            quest_stereo: cfg!(target_os = "android")
+                                .then_some(self.profile.settings.quest_stereo),
                             input_icons_label: self.profile.settings.input_icons.label(),
                             icons,
                             first_person: self.profile.settings.viewpoint.is_first(),
@@ -1418,6 +1739,8 @@ impl winit::application::ApplicationHandler for App {
                                 scene_softness: self.profile.settings.scene_softness,
                                 auto_quality: self.profile.settings.auto_quality,
                                 window_mode: self.display.shown(self.profile.settings.window_mode),
+                                quest_stereo: cfg!(target_os = "android")
+                                    .then_some(self.profile.settings.quest_stereo),
                                 input_icons_label: self.profile.settings.input_icons.label(),
                                 first_person: self.profile.settings.viewpoint.is_first(),
                                 split: self.split.as_ref().filter(|_| split_on).map(|s| {
@@ -1464,7 +1787,7 @@ impl winit::application::ApplicationHandler for App {
                         }
                     }
                     // A LAN round steps on under its pause menu (issue #168).
-                    if !paused || self.netplay.is_some() {
+                    if !battle_frozen {
                         // Each stepped tick's events are read in the hook,
                         // once: a frame steps no tick (every other one at
                         // 60 Hz), one or several, and `Sim::events` keeps
@@ -1472,15 +1795,6 @@ impl winit::application::ApplicationHandler for App {
                         // The world holds still under a popup; only the
                         // voice and music frames below run on.
                         let world_dt = if popup_up { 0.0 } else { dt };
-                        // The held round end (`App::round_end_held`) steps no
-                        // tick to keep the loops' voices current, and BF2
-                        // stops the battle's sounds as its banner goes up
-                        // (`FUN_00380c30`, re-round-end.md §2.2): they stop.
-                        if walk.sim.outcome.is_some() && self.netplay.is_none() {
-                            if let Some(sl) = self.sounds.as_mut() {
-                                sl.stop_loops();
-                            }
-                        }
                         self.bolts.age(walk, world_dt);
                         let aspect = self.renderer.as_ref().map_or(16.0 / 9.0, |r| {
                             let (w, h) = r.size();
@@ -1572,6 +1886,8 @@ impl winit::application::ApplicationHandler for App {
                             foley: self.foley.as_mut(),
                             engines: &mut self.engines,
                             ambience: &self.ambience,
+                            #[cfg(target_os = "android")]
+                            tracking: quest_tracking,
                             blackbox: self.blackbox.as_mut(),
                             rumble_strength: self.profile.settings.rumble_strength,
                             rumble_on_fire: self.profile.settings.rumble_on_fire,
@@ -1582,6 +1898,10 @@ impl winit::application::ApplicationHandler for App {
                                 Some(s) => &mut s.inputs[0].rumble_effect,
                                 None => &mut self.rumble_effect,
                             },
+                            #[cfg(target_os = "android")]
+                            xr: self.xr.as_deref().filter(|_| self.touch_armed),
+                            #[cfg(target_os = "android")]
+                            touch_fire_hands,
                             matchlog: self.matchlog.as_mut(),
                             session_stats: self.session_stats.as_mut(),
                             frame_profile: self.frame_profile.as_mut(),
@@ -1619,7 +1939,7 @@ impl winit::application::ApplicationHandler for App {
                                         &mut n.peer,
                                         &mut n.link,
                                         elapsed.fmin(1.0),
-                                        net::bundle::strip_tracked_inputs(pad),
+                                        pad,
                                         walk,
                                         Some(feed),
                                         |w, _, f, muted| {
@@ -1671,6 +1991,14 @@ impl winit::application::ApplicationHandler for App {
                                         },
                                     )
                                 };
+                                // The LAN input clock owns the press from here, even
+                                // if it did not close a tick yet. Waiting and catch-up
+                                // frames may not have sampled the pad at all.
+                                #[cfg(target_os = "android")]
+                                if report.sampled_input {
+                                    self.touch_orders.consumed(pad.buttons);
+                                    self.touch_hero.consumed(pad.buttons);
+                                }
                                 if let Some(at) = report.corrected {
                                     // The host's game was replaced by its
                                     // replay (LAN §4.7): the prediction and
@@ -1723,6 +2051,7 @@ impl winit::application::ApplicationHandler for App {
                                                 weapon_class: s.weapon_class,
                                                 origin: s.origin,
                                                 dir: s.dir,
+                                                trigger: None,
                                             })
                                             .collect();
                                         let mut asks = Vec::new();
@@ -1730,6 +2059,13 @@ impl winit::application::ApplicationHandler for App {
                                             asks.push(a)
                                         });
                                         let listener = game::event_sounds::listeners(walk);
+                                        #[cfg(target_os = "android")]
+                                        let listener =
+                                            if self.xr.is_some() && walk.local_count() == 1 {
+                                                super::quest_view::listener(walk, quest_tracking)
+                                            } else {
+                                                listener
+                                            };
                                         sl.play_weapon_voices(audio, &asks, &listener);
                                     }
                                     if let Some(vis) = self.soldier_vis.as_mut() {
@@ -1799,6 +2135,14 @@ impl winit::application::ApplicationHandler for App {
                                 };
                                 self.kbm.consumed(&fed, ticks);
                                 walk.blend.consumed(ticks);
+                                #[cfg(target_os = "android")]
+                                {
+                                    self.quest_view.consumed(ticks);
+                                    if ticks != 0 {
+                                        self.touch_orders.consumed(pad.buttons);
+                                        self.touch_hero.consumed(pad.buttons);
+                                    }
+                                }
                                 if let Some(ext) = self.display_ext.as_mut() {
                                     ext.on_sim_ticks_consumed(ticks);
                                 }
@@ -1895,6 +2239,12 @@ impl winit::application::ApplicationHandler for App {
                                 .map(|view| super::xr::listener(&view))
                                 .unwrap_or_else(|| game::event_sounds::listeners(walk));
                             let voice_unit = walk.first_awake_unit();
+                            #[cfg(target_os = "android")]
+                            let ears = if self.xr.is_some() && walk.local_count() == 1 {
+                                super::quest_view::listener(walk, quest_tracking)
+                            } else {
+                                ears
+                            };
                             if let Some(v) = walk.voice.as_mut() {
                                 let tick = walk.sim.tick;
                                 // The units' combat calls through the
@@ -2081,6 +2431,7 @@ impl winit::application::ApplicationHandler for App {
                     // The props and vehicles in the camera's way are drawn
                     // see-through (`game::camera_collide`).
                     see = walk.camera_see_through();
+                    let soldier_camera = walk.camera();
                     if let Some(r) = self.renderer.as_mut() {
                         r.set_look(&game::graphics_tier::look_for(
                             &self.profile.settings,
@@ -2105,24 +2456,6 @@ impl winit::application::ApplicationHandler for App {
                         );
                         extra.extend(self.deka_vis.draws(r, &walk.sim));
                     }
-                    if let Some(vis) = self.soldier_vis.as_mut() {
-                        let aspect = view_aspect.unwrap_or_else(|| {
-                            self.renderer.as_ref().map_or(16.0 / 9.0, |r| {
-                                let (w, h) = r.size();
-                                w as f32 / h as f32
-                            })
-                        });
-                        if let Some(view) = stereo_view {
-                            super::xr::prepare_soldiers(&view, walk, vis);
-                        } else {
-                            vis.prepare_view(walk, &walk.camera(), aspect);
-                        }
-                        skinned = vis.draws(walk);
-                        extra.extend(vis.weapon_draws(walk));
-                        if let Some(r) = self.renderer.as_mut() {
-                            extra.extend(vis.cloth_draws(r, walk));
-                        }
-                    }
                     self.frames += 1;
                     if self.frames.is_multiple_of(10) {
                         if let Some(w) = &self.window {
@@ -2133,7 +2466,7 @@ impl winit::application::ApplicationHandler for App {
                     // banner, then BF2's stats pages (issue #50), made once
                     // the banner is down; when they are left, the next
                     // playlist map or the shell.
-                    if walk.sim.outcome.is_some() && !self.paused {
+                    if walk.sim.outcome.is_some() && round_end_can_advance {
                         // Split: each player's pages follow their own pad (issue #194 B9); the
                         // first player's shared round end takes P1's own presses, not any pad's.
                         let seat_pads: Vec<ui::stats::Pad> = seat_edges
@@ -2250,8 +2583,20 @@ impl winit::application::ApplicationHandler for App {
                         if let Some(n) = self.netplay.as_mut() {
                             n.peer.remember_guest_medals(walk);
                             n.round_decided();
+                        } else if let Some(sounds) = self.sounds.as_mut() {
+                            // The held world stops updating its loop voices.
+                            sounds.stop_loops();
                         }
                         println!("{}", hud_title(walk));
+                        #[cfg(target_os = "android")]
+                        game::android_log(&format!("Round ended: {}", hud_title(walk)));
+                    }
+                    #[cfg(target_os = "android")]
+                    if !self.android_spawn_logged
+                        && walk.sim.unit(walk.player).is_some_and(|u| u.alive)
+                    {
+                        self.android_spawn_logged = true;
+                        game::android_log(&format!("Player spawned at tick {}", walk.sim.tick));
                     }
                     if walk.sim.outcome.is_some() && !self.round_recorded {
                         self.round_recorded = true;
@@ -2282,12 +2627,22 @@ impl winit::application::ApplicationHandler for App {
                             w as f32 / h.max(1) as f32
                         })
                     });
+                    #[cfg(target_os = "android")]
+                    let hero_prompt = self.xr.is_some().then_some(super::touch_hero::PROMPT);
+                    #[cfg(not(target_os = "android"))]
+                    let hero_prompt = None;
                     // A suspended first player's handle may name a bot: no HUD model reads it.
                     hud = Some(if view_away.first().copied().unwrap_or(false) {
                         ui::hud::HudModel::default()
                     } else {
                         let stereo_cam = stereo_view.as_ref().map(|v| (&v.camera, v.aspect));
-                        hud_model_for_view(walk, &mut self.feed, hud_aspect, stereo_cam)
+                        super::super::battle::hud_model_impl(
+                            walk,
+                            &mut self.feed,
+                            hud_aspect,
+                            stereo_cam,
+                            hero_prompt,
+                        )
                     });
                     if split_on {
                         let feeds = &mut self.split_feeds;
@@ -2308,6 +2663,20 @@ impl winit::application::ApplicationHandler for App {
                             split_spawn_up.push(spawn_up);
                         }
                     }
+                    #[cfg(target_os = "android")]
+                    if let Some(model) = hud.as_mut().filter(|m| {
+                        self.touch_battle_map.open()
+                            && !popup_up
+                            && m.spawn.is_none()
+                            && walk.sim.outcome.is_none()
+                            && walk.sim.unit(walk.player).is_some_and(|unit| unit.alive)
+                    }) {
+                        if let Some(source) = &walk.minimap {
+                            let map = model.map.take().unwrap_or_else(|| source.model(walk));
+                            model.map = Some(game::minimap::battle_view(walk, map));
+                            model.reticle = None;
+                        }
+                    }
                     // Issue #182: the teammate view's hint names the device in use.
                     if let Some(sp) = hud.as_mut().and_then(|m| m.spectate.as_mut()) {
                         if !sp.hint.is_empty() {
@@ -2322,7 +2691,7 @@ impl winit::application::ApplicationHandler for App {
                                     &self.profile.settings.controller_bindings,
                                 )
                                 .unwrap_or_else(|| {
-                                    crate::battle::pad_spectate_hint(xbox).to_owned()
+                                    super::super::battle::pad_spectate_hint(xbox).to_owned()
                                 });
                             }
                         }
@@ -2342,8 +2711,168 @@ impl winit::application::ApplicationHandler for App {
                     if let Some(up) = split_spawn_up.first_mut() {
                         *up = spawn.is_some();
                     }
-                    let mut camera = self.fx.shake.apply(walk.camera());
-                    // Split: a cell narrower than 4:3 keeps a 4:3 screen's width of view.
+                    let base_camera = walk.camera();
+                    #[cfg(target_os = "android")]
+                    let mut center_camera = None;
+                    #[cfg(not(target_os = "android"))]
+                    let center_camera: Option<render::Camera> = None;
+                    #[cfg(target_os = "android")]
+                    {
+                        let stereo = self.profile.settings.quest_stereo
+                            && self.touch.focused != 0
+                            && !self.paused
+                            && walk.sim.outcome.is_none()
+                            && spawn.is_none()
+                            && walk.sim.unit(walk.player).is_some_and(|unit| unit.alive);
+                        let tracking = if stereo {
+                            quest_tracking
+                                .or_else(|| self.quest_view.tracking(xr_frame.as_ref(), true))
+                        } else {
+                            self.quest_view.tracking(None, false)
+                        };
+                        if let Some(tracking) = tracking {
+                            // The campaign can open a popup during this frame's tick.
+                            let campaign_popup_visible =
+                                hud.as_ref().is_some_and(|model| model.popup.is_some());
+                            let grips = tracking.grips(hand_samples);
+                            if walk.sim.tracks_infantry(walk.player) {
+                                let enabled = walk.sim.tracked_infantry.unwrap().trigger_enabled;
+                                let input = super::quest_view::infantry(
+                                    walk,
+                                    self.soldier_vis.as_ref(),
+                                    Some(tracking),
+                                    hand_samples,
+                                    grips,
+                                )
+                                .map(|(mut input, _)| {
+                                    input.trigger_enabled = enabled;
+                                    self.quest_view.support_grip.apply(
+                                        walk,
+                                        &mut input,
+                                        grips[1].map(|grip| grip.w_axis.truncate()),
+                                    );
+                                    input
+                                });
+                                walk.sim.tracked_infantry = input;
+                            } else {
+                                self.quest_view.support_grip.invalidate();
+                            }
+                            let tracked = walk.sim.tracks_infantry(walk.player);
+                            let infantry = tracked.then_some(&**walk);
+                            let (center, views, head_yaw) =
+                                self.quest_view.eyes(tracking, &base_camera, infantry, walk.zoom_s);
+                            if let Some(map) = hud.as_mut().and_then(|model| model.map.as_mut()) {
+                                map.set_minimap_camera_yaw(head_yaw);
+                            }
+                            let infantry_view = walk.sim.unit(walk.player)
+                                .is_some_and(|unit| unit.first_person_view());
+                            let peripheral_view = infantry_view
+                                || walk.sim.unit(walk.player).is_some_and(|unit| {
+                                    unit
+                                        .mount
+                                        .and_then(|mount| walk.sim.vehicle(mount.vehicle))
+                                        .is_some_and(|vehicle| {
+                                            vehicle.kind == core::vehicle::VehicleKind::Flyer
+                                        })
+                            });
+                            if !campaign_popup_visible
+                                && self.campaign_map.is_none()
+                                && peripheral_view
+                                && walk.sim.controlled_droid(walk.player).is_none()
+                                && walk.sim.controlled_guided(walk.player).is_none()
+                            {
+                                let [_, _, width, height] = views[0].rect;
+                                peripheral_hud_size = Some([width, height]);
+                                if self.hud_view.is_some()
+                                    && !self.cheats.hud_hidden
+                                    && !hud
+                                        .as_ref()
+                                        .and_then(|m| m.map.as_ref())
+                                        .is_some_and(|m| m.view == ui::hud_map::MapView::Battle)
+                                {
+                                    let markers = views.each_ref().map(|eye| {
+                                        super::super::battle::stereo_markers(walk, &self.feed, eye)
+                                    });
+                                    if let Some(lock) =
+                                        hud.as_mut().and_then(|model| model.lock.as_mut())
+                                    {
+                                        lock.on_screen = markers.iter().any(|eye| {
+                                            eye.lock.as_ref().is_some_and(|lock| lock.on_screen)
+                                        });
+                                    }
+                                    eye_markers = Some(markers);
+                                    stereo_first_person = infantry_view;
+                                }
+                            }
+                            eyes = Some(views);
+                            if !campaign_popup_visible
+                                && self.hud_view.is_some()
+                                && !self.cheats.hud_hidden
+                                && hud.as_ref().is_some_and(|model| model.reticle.is_some())
+                                && walk.sim.controlled_droid(walk.player).is_none()
+                                && walk.sim.controlled_guided(walk.player).is_none()
+                            {
+                                // Both queries use the aim pose blended for this draw.
+                                stereo_aim_point = walk.sim.unit(walk.player).and_then(|unit| {
+                                    if unit.mount.is_some() {
+                                        walk.sim.seat_reticle_hit(walk.player)
+                                    } else if stereo_first_person {
+                                        walk.sim.infantry_sight_point(walk.player)
+                                    } else if !unit.first_person && !unit.eye_view() {
+                                        Some(walk.sim.aim_hit(walk.player.index as usize))
+                                    } else {
+                                        None
+                                    }
+                                });
+                            }
+                            if tracked {
+                                quest_grips = Some(grips);
+                                // Channel 0 is the weapon in the right hand.
+                                if !campaign_popup_visible {
+                                    magazine = walk.sim.unit(walk.player).and_then(|unit| {
+                                        let class = walk.sim.weapon_classes.get(unit.weapon_class)?;
+                                        (!class.infinite_ammo())
+                                            .then_some((unit.weapon.clip, class.rounds_per_clip))
+                                    });
+                                }
+                            }
+                            // A popup uses the standard panel. Keep its fixed reticle
+                            // hidden even if the weapon pose is lost while it is up.
+                            if tracked || stereo_first_person || campaign_popup_visible {
+                                if let Some(model) = hud.as_mut() {
+                                    if !stereo_first_person || stereo_aim_point.is_none() {
+                                        model.reticle = None;
+                                    }
+                                    if campaign_popup_visible {
+                                        model.scope = None;
+                                    }
+                                }
+                            }
+                            center_camera = Some(center);
+                        }
+                    }
+                    if let Some(vis) = self.soldier_vis.as_mut() {
+                        if let Some(views) = eyes.as_ref() {
+                            vis.prepare_quest_stereo_view(walk, views);
+                        } else if let Some(view) = stereo_view {
+                            super::xr::prepare_soldiers(&view, walk, vis);
+                        } else {
+                            let aspect = view_aspect.unwrap_or_else(|| {
+                                self.renderer.as_ref().map_or(16.0 / 9.0, |r| {
+                                    let (w, h) = r.size();
+                                    w as f32 / h.max(1) as f32
+                                })
+                            });
+                            vis.prepare_view(walk, &soldier_camera, aspect);
+                        }
+                        skinned = vis.draws(walk);
+                        extra.extend(vis.weapon_draws(walk));
+                        if let Some(r) = self.renderer.as_mut() {
+                            extra.extend(vis.cloth_draws(r, walk));
+                        }
+                    }
+                    let mut camera =
+                        center_camera.unwrap_or_else(|| self.fx.shake.apply(base_camera));
                     if let Some(aspect) = view_aspect {
                         camera.fov_y = game::split_layout::fit_fov_y(camera.fov_y, aspect);
                     }
@@ -2401,6 +2930,17 @@ impl winit::application::ApplicationHandler for App {
                         game::graphics_tier::look_for(&self.profile.settings, self.tiers.down);
                     gpu.apply_look(r, &look);
                     self.fx.tier_lod_bias = look.particle_lod_bias;
+                    #[cfg(target_os = "android")]
+                    let mut tracked_body = quest_grips.and_then(|grips| {
+                        let (walk, _) = self.walk.as_ref()?;
+                        self.soldier_vis
+                            .as_mut()?
+                            .tracked_body_draws(r, walk, grips)
+                    });
+                    #[cfg(not(target_os = "android"))]
+                    let mut tracked_body: Option<
+                        game::soldier_vis::TrackedBodyDraws,
+                    > = None;
                     // The water moves on the renderer's clock (queue OC).
                     if let Err(e) = gpu.animate_water_live(r, camera.position) {
                         eprintln!("water: {e:#}");
@@ -2453,6 +2993,9 @@ impl winit::application::ApplicationHandler for App {
                                 if let Some(view) = stereo_view {
                                     vis.tracked_saber_draws(walk, view.hand_mounts, &mut particles);
                                 }
+                            }
+                            if let Some(body) = &mut tracked_body {
+                                particles.append(&mut body.blades);
                             }
                             particles.extend(self.deka_vis.bubbles(
                                 &walk.sim,
@@ -2536,9 +3079,14 @@ impl winit::application::ApplicationHandler for App {
                         if let (Some(vis), Some((walk, _))) =
                             (self.soldier_vis.as_ref(), &self.walk)
                         {
-                            let (arms, gun) = vis.first_person_draws(walk, &camera);
-                            skinned.extend(arms);
-                            draws.extend(gun);
+                            let (body, held) = vis.window_first_person_draws(
+                                walk,
+                                &camera,
+                                eyes.is_some(),
+                                tracked_body,
+                            );
+                            skinned.extend(body);
+                            draws.extend(held);
                         }
                     }
                     // The PS2's spawn screens (the HUD pass's, card SSELB):
@@ -2645,6 +3193,7 @@ impl winit::application::ApplicationHandler for App {
                     // hides it. It is fed either way — a model's event
                     // lines are handed over once. Paused, its fades hold.
                     let (w, h) = r.size();
+                    let hud_size = peripheral_hud_size.unwrap_or([w, h]);
                     let hud_dt = if self.paused && self.netplay.is_none() {
                         0.0
                     } else {
@@ -2736,7 +3285,9 @@ impl winit::application::ApplicationHandler for App {
                         (Some(hv), Some(_)) if split_on => Some(hv),
                         (Some(hv), Some(model)) => {
                             hv.set_icons(icons);
-                            if end_movie {
+                            if editing_hud {
+                                Some(hv)
+                            } else if end_movie {
                                 hv.update_end_movie([w, h]);
                                 Some(hv)
                             } else if let Some(m) = menu.as_ref().filter(|_| native_pause) {
@@ -2769,6 +3320,36 @@ impl winit::application::ApplicationHandler for App {
                                 if ext_stereo {
                                     reticle_shown =
                                         hv.update_detached_reticle(model, hud_dt, [w, h]);
+                                } else if eyes.is_some() {
+                                    use ui::hud_draw::Viewport;
+                                    let tile = stereo_aim_point
+                                        .map(|_| render::stereo_reticle_tile(hud_size));
+                                    let viewport = match (peripheral_hud_size, tile) {
+                                        (Some(_), reticle_tile) if stereo_first_person => {
+                                            Viewport::FirstPersonStereo { reticle_tile }
+                                        }
+                                        (Some(_), reticle_tile) => {
+                                            Viewport::Peripheral { reticle_tile }
+                                        }
+                                        (_, Some(tile)) => Viewport::ReticleTile(tile),
+                                        _ => Viewport::Standard,
+                                    };
+                                    let layout = &self.profile.settings.vr_hud_layout;
+                                    hv.update_viewport_layout(
+                                        model,
+                                        hud_dt,
+                                        hud_size,
+                                        viewport,
+                                        (!layout.is_empty()).then_some(layout),
+                                    );
+                                    if let Some(markers) = &eye_markers {
+                                        let damage_flash = if stereo_first_person {
+                                            model.damage_flash
+                                        } else {
+                                            0.0
+                                        };
+                                        hv.update_eye_markers(markers, damage_flash);
+                                    }
                                 } else {
                                     hv.update(model, hud_dt, [w, h]);
                                 }
@@ -2812,7 +3393,8 @@ impl winit::application::ApplicationHandler for App {
                         .set_tier(game::graphics_tier::active_tier(&self.profile.settings));
                     let cap = game::graphics_tier::look_for(&self.profile.settings, 0).world_cap;
                     self.governor.set_top(cap);
-                    let budget = (in_battle && auto).then(|| {
+                    // Each stereo pair uses one fixed scale from the graphics tier.
+                    let budget = (in_battle && eyes.is_none() && auto).then(|| {
                         let window = &self.window;
                         *self.dyn_res_budget_ms.get_or_insert_with(|| {
                             game::dyn_res::display_budget_ms(
@@ -2973,6 +3555,29 @@ impl winit::application::ApplicationHandler for App {
                             .filter(|(c, _)| Some(*c) != lan_menu_cell.filter(|_| native_pause))
                             .collect(),
                     };
+                    #[cfg(target_os = "android")]
+                    let render_started = std::time::Instant::now();
+                    #[cfg_attr(not(target_os = "android"), allow(unused_mut))]
+                    let mut render_stereo =
+                        |renderer: &mut Renderer,
+                         eyes: &[render::StereoView; 2],
+                         overlay: Option<render::StereoOverlay<'_>>| {
+                            #[cfg(target_os = "android")]
+                            if let Some(frame) = xr_frame.as_mut() {
+                                if let Some(target) = frame.acquire_stereo_target()? {
+                                    return renderer.render_stereo_frame_to(
+                                        &camera, eyes, &draws, &skinned, clear, overlay, target,
+                                    );
+                                }
+                            }
+                            renderer.render_stereo_frame(
+                                &camera, eyes, &draws, &skinned, clear, overlay,
+                            )
+                        };
+                    #[cfg(target_os = "android")]
+                    let on_quest = self.xr.is_some();
+                    #[cfg(not(target_os = "android"))]
+                    let on_quest = false;
                     let result = match (&mut self.overlay, &self.window, hud) {
                         (Some(overlay), Some(window), Some(model)) => {
                             let mut clicked: Vec<ui::menu::MenuAction> = Vec::new();
@@ -3039,7 +3644,45 @@ impl winit::application::ApplicationHandler for App {
                                         .map_or(String::new(), |n| format!(" · {n}"))
                                 )
                             });
+                            #[cfg(target_os = "android")]
+                            overlay.set_surface_size(hud_size);
                             let paint = overlay.begin(window, |ctx| {
+                                if let Some(editor) = self.hud_editor.as_mut() {
+                                    use ui::hud_layout::{self, Element};
+                                    let (preview, done) = editor.draw(ctx);
+                                    save_hud_editor |= done;
+                                    let factor = ctx.pixels_per_point();
+                                    let shown = hud_view.as_mut().is_some_and(|hv| {
+                                        hv.update_layout_preview(
+                                            &model,
+                                            editor,
+                                            [
+                                                preview.left(),
+                                                preview.top(),
+                                                preview.width(),
+                                                preview.height(),
+                                            ]
+                                            .map(|v| v * factor),
+                                        )
+                                    });
+                                    if let Some(t) = model.time_left.or_else(|| {
+                                        (editor.element() == Element::Timer).then_some(164.0)
+                                    }) {
+                                        hud_layout::draw_timer(ctx, preview, &editor.layout, t);
+                                    }
+                                    if editor.element() == Element::Magazine {
+                                        ui::hud::draw_magazine(
+                                            ctx,
+                                            preview,
+                                            &editor.layout,
+                                            24,
+                                            30,
+                                        );
+                                    } else if editor.element() != Element::Timer && !shown {
+                                        editor.draw_sample(ctx, preview);
+                                    }
+                                    return;
+                                }
                                 for (cell, text) in &waiting {
                                     game::split_ui::draw_waiting_line(ctx, *cell, text);
                                 }
@@ -3073,8 +3716,36 @@ impl winit::application::ApplicationHandler for App {
                                         }
                                     }
                                 }
-                                if !hud_hidden && !native_pause && !split_on {
-                                    ui::hud::draw_hud(ctx, &model);
+                                if !hud_hidden
+                                    && !native_pause
+                                    && !split_on
+                                    && !model
+                                        .map
+                                        .as_ref()
+                                        .is_some_and(|map| map.view == ui::hud_map::MapView::Battle)
+                                {
+                                    let layout = &self.profile.settings.vr_hud_layout;
+                                    if peripheral_hud_size.is_none() {
+                                        ui::hud::draw_hud(ctx, &model);
+                                    } else if let Some(t) = model.time_left {
+                                        ui::hud_layout::draw_timer(
+                                            ctx,
+                                            ctx.content_rect(),
+                                            layout,
+                                            t,
+                                        );
+                                    }
+                                    if let Some((rounds, capacity)) =
+                                        magazine.filter(|_| scoreboard.is_none())
+                                    {
+                                        ui::hud::draw_magazine(
+                                            ctx,
+                                            ctx.content_rect(),
+                                            layout,
+                                            rounds,
+                                            capacity,
+                                        );
+                                    }
                                     if let Some(s) = &spawn {
                                         // The PS2's screen is the HUD pass's;
                                         // without one the panel stands in.
@@ -3141,6 +3812,8 @@ impl winit::application::ApplicationHandler for App {
                                     );
                                 }
                             });
+                            #[cfg(target_os = "android")]
+                            overlay.set_surface_size([w, h]);
                             let (n, bytes) = paint.texture_uploads();
                             if n > 0 {
                                 render::made::note("egui texture", Some("egui"), bytes, 0.0);
@@ -3229,111 +3902,162 @@ impl winit::application::ApplicationHandler for App {
                                     }
                                 }
                             }
-                            match (split_cells.as_deref(), self.walk.as_mut()) {
-                                (Some(cells), Some((walk, cube))) => {
-                                    // Split: the egui overlay (pause menu, counters) paints
-                                    // once, over the whole window, after the last view.
-                                    let window = r.size();
-                                    let split_ui = game::split_ui::SplitUi {
-                                        models: &split_models,
-                                        icons: &split_icons,
-                                        dt: hud_dt,
-                                        hidden: hud_hidden,
-                                        pause: menu.as_ref().filter(|_| native_pause).map(|m| {
-                                            game::split_ui::SplitPause {
-                                                owner: split_pause_owner,
-                                                menu: m,
-                                                anim: &self.pause_menu.animation,
-                                                in_view: lan_menu_view,
-                                            }
-                                        }),
-                                        window: [window.0, window.1],
-                                        views: cells.len(),
-                                        hud_k: self.profile.settings.splitscreen.hud_size.k(),
-                                        lost: &notices,
-                                    };
-                                    let looks = self
-                                        .split
-                                        .as_ref()
-                                        .map(|s| s.looks.clone())
-                                        .unwrap_or_default();
-                                    // Each view's spawn page, for its soldiers (as view 0's).
-                                    let split_pages: Vec<Option<ui::spawn_draw::SpawnPage>> =
-                                        split_models
-                                            .iter()
-                                            .map(|m| {
-                                                m.as_ref()
-                                                    .and_then(|m| m.spawn.clone())
-                                                    .filter(|_| !hud_hidden)
-                                            })
-                                            .collect();
-                                    let mut parts = super::split::ViewParts {
-                                        walk,
-                                        cube: *cube,
-                                        gpu,
-                                        soldier_vis: self.soldier_vis.as_mut(),
-                                        vehicle_vis: &mut self.vehicle_vis,
-                                        deka_vis: &mut self.deka_vis,
-                                        fx: &mut self.fx,
-                                        holos: &self.holos,
-                                        weather: self.weather.as_mut(),
-                                        bolts: &mut self.bolts,
-                                        fx_quad: self.fx_quad,
-                                        fx_sprite: self.fx_sprite,
-                                        squad_icons: self.squad_icons,
-                                        previews: &mut self.split_previews,
-                                        pages: &split_pages,
-                                        preview_dt: if frozen { 0.0 } else { dt },
-                                        // A LAN round's views draw their predicted poses (B20).
-                                        lan_view: self.netplay.as_mut().map(|n| &mut n.view),
-                                    };
-                                    super::split::render_views(
-                                        &mut parts,
+                            let mut paint_overlay =
+                                |eye: Option<usize>,
+                                 dev: &wgpu::Device,
+                                 q: &wgpu::Queue,
+                                 enc: &mut wgpu::CommandEncoder,
+                                 view: &wgpu::TextureView,
+                                 size| {
+                                    if let Some(hv) = hud_view.as_mut() {
+                                        hv.paint_layer(eye, dev, q, enc, view, size);
+                                    }
+                                    if eye.is_none() {
+                                        overlay.paint(&paint, dev, q, enc, view, size);
+                                    }
+                                };
+                            if on_quest {
+                                match &eyes {
+                                    Some(eyes) => render_stereo(
                                         r,
-                                        cells,
-                                        (&draws, &skinned),
-                                        &view_cameras,
-                                        &looks,
-                                        &view_away,
-                                        clear,
-                                        Some(&mut |dev, q, enc, view, _size| {
-                                            overlay.paint(
-                                                &paint,
-                                                dev,
-                                                q,
-                                                enc,
-                                                view,
-                                                [window.0, window.1],
-                                            )
-                                        }),
-                                        Some(&mut |i, cell, dev, q, enc, view| {
-                                            if let Some(hv) = hud_view.as_mut() {
-                                                split_ui.paint(hv, i, cell, dev, q, enc, view);
-                                            }
+                                        eyes,
+                                        Some(render::StereoOverlay {
+                                            paint: &mut paint_overlay,
+                                            aim_point: stereo_aim_point,
+                                            peripheral_size: peripheral_hud_size,
+                                            campaign_popup: model.popup.is_some()
+                                                && self.netplay.is_none(),
+                                            eye_markers: eye_markers.is_some(),
                                         }),
                                     )
-                                    .map_err(anyhow::Error::from)
+                                    .map_err(Into::into),
+                                    None => r
+                                        .render_mono_frame(
+                                            &camera,
+                                            &draws,
+                                            &skinned,
+                                            clear,
+                                            Some(&mut |dev, q, enc, view, size| {
+                                                paint_overlay(None, dev, q, enc, view, size)
+                                            }),
+                                        )
+                                        .map_err(Into::into),
                                 }
-                                _ => {
-                                    let draw_overlay: render::OverlayFn<'_> =
-                                        &mut |dev, q, enc, view, size| {
-                                            if let Some(hv) = hud_view.as_mut() {
-                                                hv.paint(dev, q, enc, view, size);
-                                            }
-                                            overlay.paint(&paint, dev, q, enc, view, size)
+                            } else {
+                                match (split_cells.as_deref(), self.walk.as_mut()) {
+                                    (Some(cells), Some((walk, cube))) => {
+                                        // Split: the egui overlay (pause menu, counters) paints
+                                        // once, over the whole window, after the last view.
+                                        let window = r.size();
+                                        let split_ui = game::split_ui::SplitUi {
+                                            models: &split_models,
+                                            icons: &split_icons,
+                                            dt: hud_dt,
+                                            hidden: hud_hidden,
+                                            pause: menu.as_ref().filter(|_| native_pause).map(
+                                                |m| game::split_ui::SplitPause {
+                                                    owner: split_pause_owner,
+                                                    menu: m,
+                                                    anim: &self.pause_menu.animation,
+                                                    in_view: lan_menu_view,
+                                                },
+                                            ),
+                                            window: [window.0, window.1],
+                                            views: cells.len(),
+                                            hud_k: self.profile.settings.splitscreen.hud_size.k(),
+                                            lost: &notices,
                                         };
-                                    super::xr::render_battle(
-                                        r,
-                                        &camera,
-                                        &draws,
-                                        &skinned,
-                                        clear,
-                                        Some(draw_overlay),
-                                        self.display_ext.as_deref_mut().filter(|_| ext_stereo),
-                                    )
+                                        let looks = self
+                                            .split
+                                            .as_ref()
+                                            .map(|s| s.looks.clone())
+                                            .unwrap_or_default();
+                                        // Each view's spawn page, for its soldiers (as view 0's).
+                                        let split_pages: Vec<Option<ui::spawn_draw::SpawnPage>> =
+                                            split_models
+                                                .iter()
+                                                .map(|m| {
+                                                    m.as_ref()
+                                                        .and_then(|m| m.spawn.clone())
+                                                        .filter(|_| !hud_hidden)
+                                                })
+                                                .collect();
+                                        let mut parts = super::split::ViewParts {
+                                            walk,
+                                            cube: *cube,
+                                            gpu,
+                                            soldier_vis: self.soldier_vis.as_mut(),
+                                            vehicle_vis: &mut self.vehicle_vis,
+                                            deka_vis: &mut self.deka_vis,
+                                            fx: &mut self.fx,
+                                            holos: &self.holos,
+                                            weather: self.weather.as_mut(),
+                                            bolts: &mut self.bolts,
+                                            fx_quad: self.fx_quad,
+                                            fx_sprite: self.fx_sprite,
+                                            squad_icons: self.squad_icons,
+                                            previews: &mut self.split_previews,
+                                            pages: &split_pages,
+                                            preview_dt: if frozen { 0.0 } else { dt },
+                                            // A LAN round's views draw their predicted poses (B20).
+                                            lan_view: self.netplay.as_mut().map(|n| &mut n.view),
+                                        };
+                                        super::split::render_views(
+                                            &mut parts,
+                                            r,
+                                            cells,
+                                            (&draws, &skinned),
+                                            &view_cameras,
+                                            &looks,
+                                            &view_away,
+                                            clear,
+                                            Some(&mut |dev, q, enc, view, _size| {
+                                                overlay.paint(
+                                                    &paint,
+                                                    dev,
+                                                    q,
+                                                    enc,
+                                                    view,
+                                                    [window.0, window.1],
+                                                )
+                                            }),
+                                            Some(&mut |i, cell, dev, q, enc, view| {
+                                                if let Some(hv) = hud_view.as_mut() {
+                                                    split_ui.paint(hv, i, cell, dev, q, enc, view);
+                                                }
+                                            }),
+                                        )
+                                        .map_err(anyhow::Error::from)
+                                        .map(|()| true)
+                                    }
+                                    _ => {
+                                        let draw_overlay: render::OverlayFn<'_> =
+                                            &mut |dev, q, enc, view, size| {
+                                                if let Some(hv) = hud_view.as_mut() {
+                                                    hv.paint(dev, q, enc, view, size);
+                                                }
+                                                overlay.paint(&paint, dev, q, enc, view, size)
+                                            };
+                                        super::xr::render_battle(
+                                            r,
+                                            &camera,
+                                            &draws,
+                                            &skinned,
+                                            clear,
+                                            Some(draw_overlay),
+                                            self.display_ext.as_deref_mut().filter(|_| ext_stereo),
+                                        )
+                                        .map(|()| true)
+                                    }
                                 }
                             }
                         }
+                        _ if on_quest => match &eyes {
+                            Some(eyes) => render_stereo(r, eyes, None).map_err(Into::into),
+                            None => r
+                                .render_mono_frame(&camera, &draws, &skinned, clear, None)
+                                .map_err(Into::into),
+                        },
                         _ => match (split_cells.as_deref(), self.walk.as_mut()) {
                             (Some(cells), Some((walk, cube))) => {
                                 let looks = self
@@ -3373,6 +4097,7 @@ impl winit::application::ApplicationHandler for App {
                                     None,
                                 )
                                 .map_err(anyhow::Error::from)
+                                .map(|()| true)
                             }
                             _ => super::xr::render_battle(
                                 r,
@@ -3382,9 +4107,44 @@ impl winit::application::ApplicationHandler for App {
                                 clear,
                                 None,
                                 self.display_ext.as_deref_mut().filter(|_| ext_stereo),
-                            ),
+                            )
+                            .map(|()| true),
                         },
                     };
+                    #[cfg(target_os = "android")]
+                    if let Some(mut frame) = xr_frame.take() {
+                        let submitted = matches!(&result, Ok(true));
+                        let render_ms = render_started.elapsed().as_secs_f32() * 1000.0;
+                        let acquire_ms = frame.stereo_acquire_ms().unwrap_or(r.acquire_ms() as f32);
+                        if submitted {
+                            if eyes.is_some() {
+                                frame.present_stereo();
+                            }
+                        } else {
+                            frame.discard();
+                        }
+                        // Hand the atlas and its eye poses to the compositor
+                        // before profiling or touching the simulation again.
+                        let end_started = std::time::Instant::now();
+                        drop(frame);
+                        let end_ms = end_started.elapsed().as_secs_f32() * 1000.0;
+                        if submitted && self.touch.focused != 0 && !self.paused {
+                            let view = eyes.as_ref().map_or_else(
+                                || r.size(),
+                                |eyes| (eyes[0].rect[2], eyes[0].rect[3]),
+                            );
+                            self.quest_view.timing(
+                                r.presentation_size(),
+                                view,
+                                r.world_resolution(view),
+                                eyes.is_some(),
+                                r.world_scale(),
+                                [elapsed * 1000.0, render_ms, acquire_ms, end_ms],
+                                self.touch.axes[2].abs().max(self.touch.axes[3].abs()) > 0.25,
+                                r.gpu_eye_samples(),
+                            );
+                        }
+                    }
                     if let Some(p) = self.frame_profile.as_mut() {
                         p.lap("render_ms");
                         let tick = self.walk.as_ref().map_or(0, |w| w.0.sim.tick);
@@ -3398,6 +4158,8 @@ impl winit::application::ApplicationHandler for App {
                         }
                     }
                     if let Err(error) = result {
+                        #[cfg(target_os = "android")]
+                        game::android_log(&format!("Battle renderer: {error:#}"));
                         eprintln!("render: {error:#}");
                         self.failure = Some(error);
                         self.request_close(super::CloseReason::Error);
@@ -3414,6 +4176,25 @@ impl winit::application::ApplicationHandler for App {
                 // Without a renderer the draw window above is skipped.
                 if let Some((walk, _)) = self.walk.as_mut() {
                     draw_out(&mut self.netplay, walk);
+                }
+                if save_hud_editor {
+                    if let Some(editor) = self.hud_editor.as_mut() {
+                        let previous = std::mem::replace(
+                            &mut self.profile.settings.vr_hud_layout,
+                            editor.layout.clone(),
+                        );
+                        if let Err(error) = self.profile.save() {
+                            self.profile.settings.vr_hud_layout = previous;
+                            editor.error =
+                                Some("Could not save the HUD layout. Select Done to retry.".into());
+                            eprintln!("VR HUD layout save: {error:#}");
+                        } else {
+                            self.hud_editor = None;
+                            self.pause_menu.page =
+                                ui::menu::PausePage::Settings(ui::menu::SettingsPage::Graphics);
+                            self.pause_menu.cursor = 1;
+                        }
+                    }
                 }
                 if let (Some(at), Some((walk, _))) = (self.quit_at, self.walk.as_ref()) {
                     self.quit_clicked |= walk.sim.tick >= at;

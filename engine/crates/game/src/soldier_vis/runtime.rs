@@ -577,6 +577,12 @@ impl SoldierVisuals {
         let rig = (!is_low)
             .then(|| Self::load_rig(&side, geometry, &asset))
             .flatten();
+        let tracked_rig = (!is_low)
+            .then(|| {
+                let anim = rig.as_ref().map(|rig| (rig, asset.clips.as_slice()));
+                super::tracked_body::TrackedRig::new(&asset.skeleton, anim)
+            })
+            .flatten();
         let cloths = if is_low {
             Vec::new()
         } else {
@@ -602,8 +608,7 @@ impl SoldierVisuals {
                 .iter()
                 .enumerate()
                 .filter(|(k, (_, _, layer, _))| {
-                    *layer == render::DrawLayer::Opaque
-                        && !cloths.iter().any(|c| c.raw.part == *k)
+                    *layer == render::DrawLayer::Opaque && !cloths.iter().any(|c| c.raw.part == *k)
                 })
                 .map(|(_, (h, ..))| *h)
                 .collect();
@@ -612,8 +617,7 @@ impl SoldierVisuals {
                     r.set_skinned_shadow_proxy(high_handle, low_opaque.get(i).copied());
                 }
                 for (k, (h, _, layer, _)) in meshes.iter().enumerate() {
-                    if *layer == render::DrawLayer::Opaque
-                        && cloths.iter().any(|c| c.raw.part == k)
+                    if *layer == render::DrawLayer::Opaque && cloths.iter().any(|c| c.raw.part == k)
                     {
                         r.set_skinned_shadow_proxy(*h, None);
                     }
@@ -635,6 +639,8 @@ impl SoldierVisuals {
             hp_weapons,
             groups,
             cloths,
+            tracked_parts: None,
+            tracked_rig,
         })
     }
 
@@ -674,24 +680,22 @@ impl SoldierVisuals {
             side = common;
             wpath = shared;
         } else if !pak::is_file(&wpath) {
-            let (alt_side, _) = resolve_side_dir(assets_dir, game, "weapons", &format!("{wg}.glb"));
-            let alt_wpath = alt_side.join("weapons").join(format!("{wg}.glb"));
-            if pak::is_file(&alt_wpath) {
-                side = alt_side;
-                wpath = alt_wpath;
+            // Playable Hunt classes can hold models from the locals bank.
+            // Cross-game kits and awards can also use the other game's side.
+            let (own, other) = if game.starts_with("bf2") {
+                ("side_bf2", "side_bf1")
             } else {
-                // A BF2 award's own model on a BF1 map (the guided rocket), or a
-                // BF1 class's on a BF2 map: the other game's side holds it.
-                let other = if game.starts_with("bf2") {
-                    "side_bf1"
-                } else {
-                    "side_bf2"
-                };
-                let other = assets_dir.join(other);
-                let theirs = other.join("weapons").join(format!("{wg}.glb"));
-                if pak::is_file(&theirs) {
-                    side = other;
-                    wpath = theirs;
+                ("side_bf1", "side_bf2")
+            };
+            let own = assets_dir.join(own);
+            let alternate = if side == own { own.join("locals") } else { own };
+            let other = assets_dir.join(other);
+            for bank in [alternate, other.clone(), other.join("locals")] {
+                let path = bank.join("weapons").join(format!("{wg}.glb"));
+                if pak::is_file(&path) {
+                    side = bank;
+                    wpath = path;
+                    break;
                 }
             }
         }
@@ -701,7 +705,16 @@ impl SoldierVisuals {
                     Ok(up) => {
                         bounds = super::position_bounds(&cpu.positions);
                         for (k, (mesh, mat, layer, flags)) in up.into_iter().enumerate() {
-                            let tex = Self::texture(r, &side, mat, cpu.uv_scroll(k), cache);
+                            // Locals can share a texture with their main side.
+                            let texture_side = mat
+                                .filter(|_| side.ends_with("locals"))
+                                .filter(|name| {
+                                    let file = format!("{}.ktx2", name.to_ascii_lowercase());
+                                    !pak::is_file(side.join("textures").join(file))
+                                })
+                                .and_then(|_| side.parent())
+                                .unwrap_or(&side);
+                            let tex = Self::texture(r, texture_side, mat, cpu.uv_scroll(k), cache);
                             parts.push((mesh, tex, layer, part_spec(r, cpu.spec_pass(k))));
                             additive.push(weapon_part_additive(layer, flags));
                         }
@@ -964,9 +977,7 @@ impl SoldierVisuals {
         view: bool,
     ) -> Option<(&SoldierAsset, Mat4, std::sync::Arc<[Mat4]>)> {
         let u = walk.sim.units.get(i)?;
-        if u.droideka.is_some()
-            || (view && self.lod_view.choice(i) == super::lod::Choice::Hidden)
-        {
+        if u.droideka.is_some() || (view && self.lod_view.choice(i) == super::lod::Choice::Hidden) {
             return None;
         }
         let at = self.asset_index(u.team, u.spec.class)?;
@@ -1103,7 +1114,9 @@ impl SoldierVisuals {
             }
             tris.extend(
                 m.indices[start as usize..(start + count) as usize]
-                    .as_chunks::<3>().0.iter()
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
                     .map(|t| [t[0], t[1], t[2]].map(|i| skinned[i as usize])),
             );
         }
@@ -1375,7 +1388,17 @@ impl SoldierVisuals {
                 None => hand.transform_point3(Vec3::ZERO),
             });
         }
-        if let Some((i, p)) = self.fp.muzzle(walk) {
+        if walk.sim.tracks_infantry(walk.player) {
+            if let Some(u) = walk.sim.unit(walk.player) {
+                let input = walk.sim.tracked_infantry.unwrap();
+                if let Some(pose) = input.weapons[usize::from(u.active_channel == 1)] {
+                    out[walk.player.index as usize] = walk
+                        .sim
+                        .tracked_weapon_model(walk.player, pose)
+                        .map(|model| model.transform_point3(pose.mount.muzzle));
+                }
+            }
+        } else if let Some((i, p)) = self.fp.muzzle(walk) {
             if walk.sim.units.get(i).is_some_and(|u| include(i, u)) {
                 out[i] = Some(p);
             }
@@ -1387,11 +1410,7 @@ impl SoldierVisuals {
     /// active (`shot_tick.is_some()` on foot).
     pub fn flash_fire_points(&self, walk: &WalkSim) -> Vec<Option<Vec3>> {
         self.fire_points_where(walk, |i, u| {
-            u.mount.is_none()
-                && self
-                    .units
-                    .get(i)
-                    .is_some_and(|v| v.shot_tick.is_some())
+            u.mount.is_none() && self.units.get(i).is_some_and(|v| v.shot_tick.is_some())
         })
     }
 
@@ -1517,7 +1536,17 @@ impl SoldierVisuals {
                 .mount
                 .and_then(|m| self.walker_fire_frame(walk, m))
                 .map_or_else(
-                    || u.aim_frame().0,
+                    || {
+                        if walk.sim.tracks_infantry(walk.sim.handle(i)) {
+                            let input = walk.sim.tracked_infantry.unwrap();
+                            if let Some(pose) = input.weapons[usize::from(u.active_channel == 1)] {
+                                return core::vehicle::hover::quat_y(u.soldier.yaw)
+                                    * pose.aim
+                                    * Vec3::NEG_Z;
+                            }
+                        }
+                        u.aim_frame().0
+                    },
                     |m| m.z_axis.truncate().normalize_or_zero(),
                 );
             let m = core::flash::matrix(dir, look.radius, *p);
@@ -1546,7 +1575,10 @@ impl SoldierVisuals {
                 (u.team, u.spec.class),
                 model,
                 &palette,
-                live_cloth && !low,
+                |k, mesh| {
+                    (!(live_cloth && !low && sa.cloths.iter().any(|c| c.raw.part == k)))
+                        .then_some(mesh)
+                },
                 &mut out,
             );
         }
@@ -1571,23 +1603,23 @@ impl SoldierVisuals {
 
     /// The parts of `team`'s class `class` (its skins over body `sa`) at
     /// `model` posed by `palette`, each with its specular second pass.
-    fn body_draws(
+    pub(super) fn body_draws(
         &self,
         sa: &SoldierAsset,
         (team, class): (u8, u8),
         model: Mat4,
         palette: &std::sync::Arc<[Mat4]>,
-        live_cloth: bool,
+        part: impl Fn(usize, render::SkinnedMeshHandle) -> Option<render::SkinnedMeshHandle>,
         out: &mut Vec<SkinnedDrawCmd>,
     ) {
         let low = sa.asset.name.ends_with("_low1") || sa.asset.name.ends_with(".low");
         let skin = self.body_skin(team, class, low);
         for (k, (mesh, tex, layer, spec)) in sa.meshes.iter().enumerate() {
-            if live_cloth && sa.cloths.iter().any(|c| c.raw.part == k) {
+            let Some(mesh) = part(k, *mesh) else {
                 continue;
-            }
+            };
             let base = SkinnedDrawCmd {
-                mesh: *mesh,
+                mesh,
                 texture: skin.get(k).copied().flatten().or(*tex),
                 color: [1.0; 4],
                 model,
@@ -1712,7 +1744,14 @@ impl SoldierVisuals {
             .palette_from_pose(&animator.pose(&sa.asset.skeleton))
             .into();
         let mut body = Vec::new();
-        self.body_draws(sa, (team, class), model, &palette, false, &mut body);
+        self.body_draws(
+            sa,
+            (team, class),
+            model,
+            &palette,
+            |_, mesh| Some(mesh),
+            &mut body,
+        );
         let mut gun = Vec::new();
         let weapon = self
             .class_draw(team, class)

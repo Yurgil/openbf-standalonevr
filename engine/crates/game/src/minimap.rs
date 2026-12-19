@@ -35,6 +35,9 @@ const CONE_COS: f32 = 0.913_545_5; // cos 24°
 /// `[ours]`, PROVISIONAL: "while the unit fires" = a shot within this many seconds.
 const FIRING_SECONDS: f32 = 0.5;
 
+mod battle;
+pub use battle::battle_view;
+
 /// Where the marker over a flag carrier sits (`FUN_00179c10`,
 /// B2:20236-20345): the carrier's collision sphere centre (the object at
 /// entity +0xf0: its sphere at +0x20, or the cell copy at
@@ -1624,7 +1627,10 @@ mod tests {
         let mut w = WalkSim::new(7, Vec3::ZERO, None);
         // Distant non-firing enemy behind the viewer (well outside NEAR=15m and FAR=60m).
         w.sim
-            .spawn(&core::unit::UnitSpec::trooper(1, Vec3::new(0.0, 0.0, 200.0)))
+            .spawn(&core::unit::UnitSpec::trooper(
+                1,
+                Vec3::new(0.0, 0.0, 200.0),
+            ))
             .unwrap();
         let soldier_icon = ClassIcon {
             texture: Some("troop_icon".into()),

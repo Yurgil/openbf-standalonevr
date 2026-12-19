@@ -267,7 +267,7 @@ fn occupied_binding_leaves_the_displaced_action_unassigned() {
 
 #[test]
 fn rejected_wheel_binding_explains_rejection_and_focus_loss_cancels() {
-    let setup = crate::BattleSetup {
+    let setup = super::super::BattleSetup {
         seed: 42,
         difficulty: Default::default(),
         spawn: (0.0, 0.0),

@@ -862,8 +862,8 @@ impl Sim {
             (None, None) => match steer {
                 Steer::Tracked(shot) if p.mount.is_none() => shot
                     .ray(p.soldier.pos)
-                    .unwrap_or_else(|| p.aim_ray(self.ground_rules, self.views())),
-                _ => p.aim_ray(self.ground_rules, self.views()),
+                    .unwrap_or_else(|| self.foot_aim_ray(ph.index as usize)),
+                _ => self.foot_aim_ray(ph.index as usize),
             },
         };
         let own = p.mount.map(|m| m.vehicle);
@@ -1069,6 +1069,9 @@ impl Sim {
         let (Some(p), Some(t)) = (self.unit(ph), self.aim_candidate(m)) else {
             return None;
         };
+        if self.tracks_infantry(ph) && self.weapon_classes[p.weapon_class].uses_tracked_aim() {
+            return None;
+        }
         // The pull steers the reticle's ray (card AIMA), not the chest's.
         let (_, lat, _) = p.aim_frame();
         let (eye, fwd) = p.aim_ray(self.ground_rules, self.views());

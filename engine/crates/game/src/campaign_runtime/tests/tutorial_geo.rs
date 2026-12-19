@@ -442,6 +442,7 @@ fn an_unmanned_turret_shot_leaves_the_killer_table_alone() {
         weapon_class: 0,
         origin: Vec3::ZERO,
         dir: Vec3::Z,
+        trigger: None,
     });
     let t = std::time::Instant::now();
     rt.step(

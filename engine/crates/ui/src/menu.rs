@@ -25,6 +25,7 @@ pub enum PausePage {
     Main,
     Options,
     Settings(SettingsPage),
+    HudLayout,
     /// `[ours]` The session cheat registry (PLAN §Cheats).
     Cheats,
 }
@@ -189,6 +190,8 @@ pub struct MenuModel {
     /// can take Exclusive (not on Wayland; the row steps past it).
     pub window_mode: WindowMode,
     pub exclusive_fullscreen: bool,
+    /// Quest replaces the desktop display mode row with Flat / Stereo.
+    pub quest_stereo: Option<bool>,
     /// The Button prompts row's value and the footer's names.
     pub input_icons_label: &'static str,
     pub icons: crate::input_icons::Icons,
@@ -350,6 +353,7 @@ pub enum MenuAction {
     SetAutoQuality(bool),
     /// Issue #172: the Display mode row's choice.
     SetWindowMode(WindowMode),
+    SetQuestStereo(bool),
     /// The Button prompts row, a step on (+1) or back (-1) through its choices.
     CycleInputIcons(i32),
     ToggleViewpoint,
@@ -487,6 +491,8 @@ pub enum Row {
     AutoQuality,
     /// Issue #172: Windowed / Fullscreen / Exclusive.
     WindowMode,
+    QuestStereo,
+    HudLayout,
     ResetGraphics,
     FpsCounter,
     NetworkMeter,
@@ -606,8 +612,15 @@ pub fn rows(m: &MenuModel) -> Vec<Row> {
             .chain(split_rows(m))
             .collect(),
         Some(PausePage::Settings(page)) => std::iter::once(Row::PageBack)
-            .chain(page.rows().iter().copied())
+            .chain((page == SettingsPage::Graphics && m.quest_stereo.is_some() && m.in_shell.is_none())
+                .then_some(Row::HudLayout))
+            .chain(page.rows().iter().copied().filter_map(|row| match row {
+                Row::WindowMode if m.quest_stereo.is_some() => Some(Row::QuestStereo),
+                Row::TerrainLod if m.quest_stereo.is_some() => None,
+                _ => Some(row),
+            }))
             .collect(),
+        Some(PausePage::HudLayout) => vec![Row::PageBack],
         Some(PausePage::Cheats) => std::iter::once(Row::PageBack).chain(cheats).collect(),
         None => {
             let mut v = vec![Row::Resume];
@@ -645,6 +658,7 @@ pub fn press(m: &MenuModel, row: Row) -> Option<MenuAction> {
         Row::Options => MenuAction::OpenPage(PausePage::Options),
         Row::Cheats if row_locked(m, row).is_none() => MenuAction::OpenPage(PausePage::Cheats),
         Row::Settings(page) => MenuAction::OpenPage(PausePage::Settings(page)),
+        Row::HudLayout => MenuAction::OpenPage(PausePage::HudLayout),
         Row::EditBindings(context) => match m.page {
             Some(PausePage::Settings(page)) => MenuAction::EditBindings(page, context),
             _ => return None,
@@ -656,6 +670,7 @@ pub fn press(m: &MenuModel, row: Row) -> Option<MenuAction> {
         Row::NetworkMeter => MenuAction::SetNetworkMeter(!m.network_meter),
         Row::AutoQuality => MenuAction::SetAutoQuality(!m.auto_quality),
         Row::HardShadows => MenuAction::ToggleHardShadows,
+        Row::QuestStereo => MenuAction::SetQuestStereo(!m.quest_stereo?),
         Row::PlayerName if row_locked(m, row).is_none() => MenuAction::EditPlayerName,
         Row::ResetGraphics => MenuAction::ResetGraphics,
         Row::CareerAwards => MenuAction::SetCareerAwards(m.career_awards_disabled),
@@ -772,6 +787,11 @@ fn own_row_help(m: &MenuModel, row: Row) -> Option<String> {
             m.exclusive_fullscreen,
             cfg!(target_os = "macos"),
         )),
+        Row::QuestStereo => Some("Stereo tracks your head during active play. Menus use the flat screen.".into()),
+        Row::AutoQuality if m.quest_stereo == Some(true) => Some(
+            "Adjusts resolution in the flat view. Stereo uses the selected graphics quality."
+                .into(),
+        ),
         Row::AutoQuality => Some(
             "When frames run long, the 3D view draws at a lower resolution so the game keeps \
              up; it sharpens again when there is time. Menus and the HUD stay sharp."
@@ -878,7 +898,9 @@ pub fn row_scope(row: Row) -> Option<RowScope> {
         | Row::SplitTwoPlayers
         | Row::SplitScreen(_)
         | Row::SplitNameTags
-        | Row::SplitHudSize => Host,
+        | Row::SplitHudSize
+        | Row::HudLayout
+        | Row::QuestStereo => Host,
         Row::Settings(SettingsPage::Game)
         | Row::Settings(SettingsPage::Audio)
         | Row::Settings(SettingsPage::Graphics)
@@ -932,6 +954,7 @@ pub fn action_scope(a: MenuAction) -> Option<RowScope> {
         | MenuAction::ToggleTerrainLod
         | MenuAction::ToggleHardShadows
         | MenuAction::ToggleSceneSoftness
+        | MenuAction::SetQuestStereo(_)
         | MenuAction::SetAutoQuality(_)
         | MenuAction::SetWindowMode(_) => Host,
         MenuAction::OpenClassPicker
@@ -990,6 +1013,7 @@ pub(crate) fn is_value_row(row: Row) -> bool {
             | Row::HardShadows
             | Row::WindowMode
             | Row::GraphicsQuality
+            | Row::QuestStereo
             | Row::Rumble
             | Row::MouseSensitivity
             | Row::PadLookSensitivity
@@ -1170,6 +1194,11 @@ fn navigate_steps(m: &MenuModel, input: MenuInput, step: StepSize) -> (usize, Ve
             let next = m.window_mode.cycled(dir, m.exclusive_fullscreen);
             if next != m.window_mode {
                 actions.push(MenuAction::SetWindowMode(next));
+            }
+        }
+        Row::QuestStereo if single && adjust => {
+            if let Some(action) = press(m, Row::QuestStereo) {
+                actions.push(action);
             }
         }
         Row::NetworkMeter if single && adjust => {
@@ -1640,6 +1669,7 @@ pub(crate) fn row_text(m: &MenuModel, row: Row) -> (String, Option<String>) {
         }
         Row::Options => (m.texts.options.clone(), None),
         Row::Settings(page) => (page.title().into(), None),
+        Row::HudLayout => ("VR HUD Layout".into(), None),
         Row::EditBindings(context) => (context.title().into(), None),
         Row::Difficulty => (
             "Difficulty".into(),
@@ -1660,6 +1690,10 @@ pub(crate) fn row_text(m: &MenuModel, row: Row) -> (String, Option<String>) {
         Row::PlayerName => ("Player Name".into(), Some(m.player_name.clone())),
         Row::AutoQuality => ("Automatic Quality".into(), on_off(m.auto_quality)),
         Row::WindowMode => ("Display Mode".into(), Some(m.window_mode.label().into())),
+        Row::QuestStereo => (
+            "Stereo View".into(),
+            Some(if m.quest_stereo == Some(true) { "Stereo" } else { "Flat" }.into()),
+        ),
         Row::NetworkMeter => ("Network Meter".into(), on_off(m.network_meter)),
         Row::Cheats => (m.texts.cheats.clone(), None),
         Row::Restart => (m.texts.restart.clone(), None),
@@ -1778,6 +1812,7 @@ pub(crate) fn menu_title(m: &MenuModel) -> &str {
         Some(PausePage::Options) => &m.texts.options,
         Some(PausePage::Cheats) => &m.texts.cheats,
         Some(PausePage::Settings(page)) => page.title(),
+        Some(PausePage::HudLayout) => "VR HUD Layout",
         None => m.in_shell.as_deref().unwrap_or("Paused"),
     }
 }
@@ -1800,6 +1835,7 @@ pub(crate) fn list_key(m: &MenuModel) -> u8 {
         (None, Some(PausePage::Options)) => 4,
         (None, Some(PausePage::Cheats)) => 5,
         (None, Some(PausePage::Settings(page))) => 6 + page as u8,
+        (None, Some(PausePage::HudLayout)) => 32,
     }
 }
 
@@ -1911,7 +1947,7 @@ pub fn draw_menu(ctx: &egui::Context, m: &MenuModel) -> Vec<MenuAction> {
                     }
                     let rows = rows(m);
                     let has_help = rows.iter().any(|r| {
-                        matches!(r, Row::Reinforcements | Row::InputIcons | Row::PadLookSensitivity | Row::FlightControls | Row::Rumble | Row::AutoQuality | Row::WindowMode | Row::GraphicsQuality)
+                        matches!(r, Row::Reinforcements | Row::InputIcons | Row::PadLookSensitivity | Row::FlightControls | Row::Rumble | Row::AutoQuality | Row::WindowMode | Row::GraphicsQuality | Row::QuestStereo)
                             || row_locked(m, *r).is_some()
                     });
                     let mut hovered_help = None;

@@ -290,6 +290,13 @@ pub fn hud_weapon(
 /// shows the settled HUD, not the first instant of its 3 s fade-in.
 const SETTLE_SECONDS: f32 = 10.0;
 
+pub struct EyeMarkers {
+    pub hints: Vec<ui::hud_tree::HintMarker>,
+    pub lock: Option<ui::hud::HudLock>,
+    pub flag_timers: Vec<ui::hud_tree::FlagTimer>,
+    pub size: [u32; 2],
+}
+
 /// One player's HUD state: the tree and the fades that follow their own unit. Everything else
 /// in [`HudView`] (art, textures, the GPU pass, the scratch geometry) is shared by every view.
 struct PlayerHud {
@@ -352,6 +359,8 @@ pub struct HudView {
     indices: Vec<u32>,
     /// The laid-out batches, their sheets still by name.
     batches: Vec<ui::hud_draw::HudBatch>,
+    reticle_batch_start: Option<usize>,
+    eyes: [ReticleLayout; 2],
     /// Per drawn element of the last layout: its index and window box.
     boxes: Vec<(usize, [f32; 4])>,
     /// The squad cross's parts of the last layout.
@@ -1058,6 +1067,8 @@ impl HudView {
             verts: Vec::new(),
             indices: Vec::new(),
             batches: Vec::new(),
+            reticle_batch_start: None,
+            eyes: Default::default(),
             boxes: Vec::new(),
             squad: Vec::new(),
             settled: false,
@@ -1150,6 +1161,104 @@ impl HudView {
         std::mem::swap(&mut self.verts, &mut self.reticle.verts);
         std::mem::swap(&mut self.indices, &mut self.reticle.indices);
         std::mem::swap(&mut self.batches, &mut self.reticle.batches);
+    }
+
+    pub fn update_viewport(
+        &mut self,
+        model: &HudModel,
+        dt: f32,
+        size: [u32; 2],
+        viewport: ui::hud_draw::Viewport,
+    ) {
+        self.update_viewport_layout(model, dt, size, viewport, None);
+    }
+
+    pub fn update_viewport_layout(
+        &mut self,
+        model: &HudModel,
+        dt: f32,
+        size: [u32; 2],
+        viewport: ui::hud_draw::Viewport,
+        layout: Option<&ui::hud_layout::Layout>,
+    ) {
+        self.feed(model, dt, Some([0.5, model.reticle_y]));
+        let frame = ui::hud_draw::draw_viewport_layout(
+            &self.hud,
+            &self.art,
+            size.map(|v| v as f32),
+            viewport,
+            layout,
+        );
+        self.install_frame(frame);
+    }
+
+    pub fn update_layout_preview(
+        &mut self,
+        model: &HudModel,
+        editor: &ui::hud_layout::Editor,
+        area: [f32; 4],
+    ) -> bool {
+        use ui::hud_layout::Element;
+        self.feed(model, 0.0, Some([0.5, model.reticle_y]));
+        let mut preview = self.hud.clone();
+        preview.spawn = None;
+        preview.stats = None;
+        preview.banner = None;
+        preview.scope = None;
+        preview.damage_flash = 0.0;
+        if editor.element() == Element::Feed {
+            let has_mesh = &|_: &str| false;
+            preview.send(
+                "player1.message.color",
+                ui::hud_tree::EventValue::Color(ui::hud::message_color::OWN),
+                has_mesh,
+            );
+            preview.send(
+                "player1.message",
+                ui::hud_tree::EventValue::Text("Command post captured".into()),
+                has_mesh,
+            );
+            for _ in 0..16 {
+                preview.advance(1.0 / 12.0);
+            }
+        }
+        let [x, y, width, height] = area;
+        let mut frame = ui::hud_draw::draw_viewport_layout(
+            &preview,
+            &self.art,
+            [width, height],
+            ui::hud_draw::Viewport::Peripheral { reticle_tile: None },
+            Some(&editor.layout),
+        );
+        let shown = frame.has_widget(editor.element());
+        for vertex in &mut frame.verts {
+            vertex.pos[0] += x;
+            vertex.pos[1] += y;
+        }
+        self.install_frame(frame);
+        shown
+    }
+
+    pub fn update_eye_markers(&mut self, markers: &[EyeMarkers; 2], damage_flash: f32) {
+        for (eye, m) in self.eyes.iter_mut().zip(markers) {
+            let frame = ui::hud_draw::draw_eye_markers(
+                &self.hud,
+                &self.art,
+                m.size.map(|v| v as f32),
+                &m.hints,
+                m.lock.as_ref(),
+                &m.flag_timers,
+                damage_flash,
+            );
+            eye.verts.clear();
+            eye.verts.extend(frame.verts.into_iter().map(|v| HudVertex {
+                pos: v.pos,
+                uv: v.uv,
+                color: v.color,
+            }));
+            eye.indices = frame.indices;
+            eye.batches = frame.batches;
+        }
     }
 
     fn update_with_reticle(
@@ -1388,6 +1497,7 @@ impl HudView {
         self.verts = hud_vertices(&frame);
         self.indices = frame.indices;
         self.batches = frame.batches;
+        self.reticle_batch_start = frame.reticle_batch_start;
         self.boxes = frame.boxes;
         self.squad = frame.squad;
     }
@@ -1617,7 +1727,7 @@ impl HudView {
         view: &wgpu::TextureView,
         size: [u32; 2],
     ) {
-        self.paint_rect(device, queue, encoder, view, size, None);
+        self.paint_rect(device, queue, encoder, view, size, None, None);
     }
 
     /// Paint the last [`HudView::update`] (laid out for the rectangle's size) into `rect` (x, y,
@@ -1630,9 +1740,31 @@ impl HudView {
         view: &wgpu::TextureView,
         rect: [u32; 4],
     ) {
-        self.paint_rect(device, queue, encoder, view, [rect[2], rect[3]], Some(rect));
+        self.paint_rect(
+            device,
+            queue,
+            encoder,
+            view,
+            [rect[2], rect[3]],
+            Some(rect),
+            None,
+        );
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_layer(
+        &mut self,
+        eye: Option<usize>,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        size: [u32; 2],
+    ) {
+        self.paint_rect(device, queue, encoder, view, size, None, eye);
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn paint_rect(
         &mut self,
         device: &wgpu::Device,
@@ -1641,7 +1773,22 @@ impl HudView {
         view: &wgpu::TextureView,
         size: [u32; 2],
         rect: Option<[u32; 4]>,
+        eye: Option<usize>,
     ) {
+        let (verts, indices, named_batches, reticle) = match eye {
+            Some(i) => (
+                &self.eyes[i].verts,
+                &self.eyes[i].indices,
+                &self.eyes[i].batches,
+                None,
+            ),
+            None => (
+                &self.verts,
+                &self.indices,
+                &self.batches,
+                self.reticle_batch_start,
+            ),
+        };
         let (format, display) = (self.format, self.display);
         let pass = self
             .pass
@@ -1656,9 +1803,9 @@ impl HudView {
             }
             self.movie = t;
         }
-        let mut batches = Vec::with_capacity(self.batches.len());
+        let mut batches = Vec::with_capacity(named_batches.len());
         let texture_limit = device.limits().max_texture_dimension_2d;
-        for b in &self.batches {
+        for b in named_batches {
             let texture = if b.texture == ui::shell_ps2::MOVIE_SHEET {
                 self.movie
             } else if let Some(image) = self.distance_pages.remove(&b.texture) {
@@ -1672,12 +1819,8 @@ impl HudView {
                 self.textures.insert(b.texture.clone(), texture);
                 texture
             } else if let Some(sizes) = self.drawn_icons.get_mut(&b.texture) {
-                let px = crate::input_icons::icon_px(batch_height(
-                    &self.verts,
-                    &self.indices,
-                    b.first,
-                    b.count,
-                ));
+                let px =
+                    crate::input_icons::icon_px(batch_height(verts, indices, b.first, b.count));
                 match sizes.iter().find(|(at, _)| *at == px) {
                     Some((_, t)) => *t,
                     None => {
@@ -1734,10 +1877,7 @@ impl HudView {
                         // the size it shows; the next frame finds it above.
                         let icon = baked.is_none() && crate::input_icons::has_art(&b.texture);
                         let px = crate::input_icons::icon_px(batch_height(
-                            &self.verts,
-                            &self.indices,
-                            b.first,
-                            b.count,
+                            verts, indices, b.first, b.count,
                         ));
                         let t = if let Some(mut image) = baked {
                             let levels =
@@ -1786,25 +1926,11 @@ impl HudView {
             });
         }
         match rect {
-            Some(rect) => pass.paint_in(
-                &self.verts,
-                &self.indices,
-                &batches,
-                device,
-                queue,
-                encoder,
-                view,
-                rect,
-            ),
-            None => pass.paint(
-                &self.verts,
-                &self.indices,
-                &batches,
-                device,
-                queue,
-                encoder,
-                view,
-                size,
+            Some(rect) => {
+                pass.paint_in(verts, indices, &batches, device, queue, encoder, view, rect)
+            }
+            None => pass.paint_with_reticle_tile(
+                verts, indices, &batches, device, queue, encoder, view, size, reticle,
             ),
         }
     }

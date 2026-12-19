@@ -66,6 +66,7 @@ fn a_flame_shot_starts_its_effect_at_the_muzzle_along_the_shot() {
         weapon_class: weapon_class as u32,
         origin: Vec3::new(0.0, 1.5, 0.0),
         dir,
+        trigger: None,
     };
     sim.events = vec![shot(bare)];
     fx.ingest_sim(&sim);

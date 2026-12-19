@@ -197,6 +197,41 @@ impl SceneNames {
     }
 }
 
+/// Build just the missing GC data alongside a Quest campaign pack. Read the
+/// exact scene the headset will use, without unpacking or rewriting the pack.
+pub fn quest_supplement(shell: &Path, pack: &Path, out: &Path) -> anyhow::Result<()> {
+    use anyhow::{anyhow, Context};
+    let archive = pak::Archive::open(pack)?.context("not an OpenBF pack")?;
+    let mut scene = SceneNames::default();
+    for file in ["manifest.ron", "classes.ron", "effects.ron"] {
+        let key = format!("assets_baked/{SCENE}/{file}");
+        let data = archive
+            .read_entry(&key)
+            .with_context(|| format!("read {key}"))?;
+        scene.0.extend(quoted_strings(std::str::from_utf8(&data)?));
+    }
+    let bytes = std::fs::read(shell)?;
+    let (def, _, _) = build(&bytes, &scene).map_err(|e| anyhow!(e))?;
+    let ron = to_ron(&def).map_err(|e| anyhow!(e))?;
+    let lvl = mungefs::open(&bytes).map_err(|e| anyhow!(e))?;
+    // Publish the definition last. Never mix sheets with an older bake.
+    std::fs::create_dir(out).context("choose a new GC output directory")?;
+    let textures = out.join("textures");
+    std::fs::create_dir(&textures)?;
+    let sheets = crate::shell::extract_gc_shell_textures(
+        lvl,
+        &shell.to_string_lossy(),
+        &textures,
+        &mut Vec::new(),
+    );
+    std::fs::write(out.join("galaxy.ron"), ron)?;
+    println!(
+        "Quest Galactic Conquest: {PINNED_GALAXY}, {} sheets",
+        sheets.len()
+    );
+    Ok(())
+}
+
 /// Every `"..."` in RON text (no escapes in the names this looks for).
 fn quoted_strings(text: &str) -> impl Iterator<Item = String> + '_ {
     text.split('"').skip(1).step_by(2).map(str::to_owned)

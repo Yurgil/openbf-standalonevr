@@ -30,12 +30,12 @@ fn start(a: &mut App, name: &str) -> anyhow::Result<()> {
     let (scene, load) = game::assets::load_battle_scene(&a.assets_dir.join(name), &a.mode)?;
     a.start_battle(
         name.into(),
-        loading::Prepared {
+        Box::new(loading::Prepared {
             scene,
             load,
             cpu_ms: 0.0,
             round: None,
-        },
+        }),
     )
 }
 

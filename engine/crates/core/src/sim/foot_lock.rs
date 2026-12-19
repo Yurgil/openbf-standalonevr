@@ -133,7 +133,7 @@ impl Sim {
         if c.target_kind & p.kind_bit == 0 {
             return false;
         }
-        let (eye, dir) = u.aim_ray(self.ground_rules, self.views());
+        let (eye, dir) = self.foot_aim_ray(i);
         let inside = |at: Vec3| (at - eye).normalize_or_zero().dot(dir) >= LOCK_FIRE_COS;
         (inside(p.pos) && self.foot_clear(&p, eye))
             || self.foot_weak_part(t, i).is_some_and(|(_, at)| inside(at))
@@ -222,7 +222,7 @@ impl Sim {
             let i = h.index as usize;
             let pressed = pads.get(i).is_some_and(|p| p.pressed(buttons::RELOAD));
             let mut state = std::mem::take(&mut self.foot_lock[slot]);
-            let ray = self.units[i].aim_ray(self.ground_rules, self.views());
+            let ray = self.foot_aim_ray(i);
             let edge = pressed && !state.down;
             state.down = pressed;
             state.button = if pressed { state.button + dt } else { 0.0 };
@@ -333,7 +333,7 @@ impl Sim {
         if self.units[i].mount.is_some() || !self.foot_in_dwell(t, i) {
             return None;
         }
-        let eye = self.units[i].aim_ray(self.ground_rules, self.views()).0;
+        let eye = self.foot_aim_ray(i).0;
         let d = (self.lock_probe(t)?.pos - eye).length();
         Some((t.missile()?, foot_dwell_scale(d)))
     }
@@ -370,11 +370,11 @@ impl Sim {
         let Some(h) = self.players.get(slot).copied().flatten() else {
             return false;
         };
-        let (Some(p), Some(u)) = (self.lock_probe(t), self.unit(h)) else {
+        let Some(p) = self.lock_probe(t).filter(|_| self.unit(h).is_some()) else {
             return false;
         };
         self.foot_lock_weak(slot)
-            || self.foot_clear(&p, u.aim_ray(self.ground_rules, self.views()).0)
+            || self.foot_clear(&p, self.foot_aim_ray(h.index as usize).0)
     }
 
     /// The hands' launcher's dwell fill, 0..1, while it has a candidate

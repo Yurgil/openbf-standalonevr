@@ -2,6 +2,13 @@
 
 use super::*;
 
+/// Input channel that drove a shot, independent of the player's hardware.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShotTrigger {
+    Primary,
+    Secondary,
+}
+
 /// Things that happened during a tick (drained by the game layer for HUD,
 /// audio, traces and Tier-4 artifacts).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -138,6 +145,8 @@ pub enum Event {
         weapon_class: u32,
         origin: Vec3,
         dir: Vec3,
+        /// None for scripted, autonomous or otherwise unattributed shots.
+        trigger: Option<ShotTrigger>,
     },
     /// An emitter shot's lightning link (card UORDE,
     /// `analysis/re-ordnance-kinds.md` §8): the instant query drew an arc

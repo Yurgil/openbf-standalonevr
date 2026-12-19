@@ -3,7 +3,7 @@
 //! `free_shots` fires the ownerless-gun bolts the auto-turret shares. Follows
 //! `analysis/re-remote-droid.md`; friendly-fire checks are card TKFIX.
 
-use super::{buttons, Event, PadState, Sim};
+use super::{buttons, Event, PadState, ShotTrigger, Sim};
 use crate::collision::{Capsule, HullFilter};
 use crate::fmath::FloatExt;
 use crate::projectile::{Bolt, Shooter};
@@ -440,7 +440,9 @@ impl Sim {
                     weapon_class: blaster,
                     is_player,
                 };
-                self.free_shots(who, d.muzzle(), d.aim_frame(), &shots);
+                let trigger = (is_player && d.controlled && routed.is_some())
+                    .then_some(ShotTrigger::Primary);
+                self.free_shots(who, d.muzzle(), d.aim_frame(), &shots, trigger);
             }
             if let Some(p) = routed {
                 d.prev_buttons = p.buttons;
@@ -559,6 +561,7 @@ impl Sim {
         origin: Vec3,
         (fwd, right, up): (Vec3, Vec3, Vec3),
         shots: &[crate::weapon::ShotSpec],
+        trigger: Option<ShotTrigger>,
     ) {
         for spec in shots {
             let dir = shot_direction(
@@ -574,7 +577,7 @@ impl Sim {
                 .ordnance
                 .charged(spec.charge);
             let mut bolt = self.free_bolt(origin, dir, blend.velocity, blend.life_span, who);
-            self.note_bolt_shot(&mut bolt, origin, dir);
+            self.note_bolt_shot(&mut bolt, origin, dir, trigger);
             self.bolts.push(bolt);
         }
     }

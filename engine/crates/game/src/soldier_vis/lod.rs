@@ -3,7 +3,7 @@
 use super::{SoldierVisuals, CORPSE_SECS};
 use crate::walk::WalkSim;
 use core::fmath::FloatExt;
-use glam::{Vec3, Vec4};
+use glam::{Mat4, Vec3, Vec4};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Choice {
@@ -47,28 +47,18 @@ impl View {
         self.choices.get(i).copied().unwrap_or(Choice::High)
     }
 
-    fn choose(&mut self, bf2: bool, zoom: f32) {
+    fn choose(&mut self, bf2: bool, zoom: f32, stereo: bool) {
         let near = self.near.map_or(f32::INFINITY, |r| r[2] * zoom);
-        let far_start = self.near.map_or(f32::INFINITY, |r| r[1] * zoom);
-        let far = self.far.unwrap_or(0.0);
-        self.queue.sort_unstable_by(|a, b| {
-            (a.depth - 3.0 * a.radius)
-                .total_cmp(&(b.depth - 3.0 * b.radius))
-                .then(a.index.cmp(&b.index))
-        });
-        let mut far_count = 0;
-        for c in &self.queue {
-            if c.low && far > far_start && c.depth + c.radius >= far_start {
-                let visible_size =
-                    !bf2 || c.radius.powi(2) / (c.depth + c.radius).powi(2) >= 25.0 / 208000.0;
-                if far_count < 10 && visible_size && c.depth < far {
-                    self.choices[c.index] = Choice::Low;
-                }
-                far_count += 1;
+        if stereo {
+            // Every body visible to either eye keeps at least its low model.
+            for c in &self.queue {
+                self.choices[c.index] = if c.low { Choice::Low } else { Choice::High };
             }
+        } else {
+            self.choose_far(bf2, zoom);
         }
-        // BF1's heap is nearest first (with an off-axis bias); BF2's is
-        // largest projected sphere first. Unit index breaks equal keys stably.
+        // BF1's heap is nearest first (with an off-axis bias in flat views);
+        // BF2's is largest projected sphere first. Break ties by unit index.
         self.queue
             .sort_unstable_by(|a, b| b.key.total_cmp(&a.key).then(a.index.cmp(&b.index)));
         let mut budget = if bf2 { 8000u32 } else { 10000u32 };
@@ -96,6 +86,40 @@ impl View {
                 Choice::Low
             };
         }
+    }
+
+    fn choose_far(&mut self, bf2: bool, zoom: f32) {
+        let far_start = self.near.map_or(f32::INFINITY, |r| r[1] * zoom);
+        let far = self.far.unwrap_or(0.0);
+        self.queue.sort_unstable_by(|a, b| {
+            (a.depth - 3.0 * a.radius)
+                .total_cmp(&(b.depth - 3.0 * b.radius))
+                .then(a.index.cmp(&b.index))
+        });
+        let mut far_count = 0;
+        for c in &self.queue {
+            if c.low && far > far_start && c.depth + c.radius >= far_start {
+                let visible_size =
+                    !bf2 || c.radius.powi(2) / (c.depth + c.radius).powi(2) >= 25.0 / 208000.0;
+                if far_count < 10 && visible_size && c.depth < far {
+                    self.choices[c.index] = Choice::Low;
+                }
+                far_count += 1;
+            }
+        }
+    }
+}
+
+struct ViewFrustum([Vec4; 6]);
+
+impl ViewFrustum {
+    fn new(vp: Mat4) -> Self {
+        let [x, y, z, w] = [vp.row(0), vp.row(1), vp.row(2), vp.row(3)];
+        Self([w + x, w - x, w + y, w - y, z, w - z].map(|p| p / p.truncate().length()))
+    }
+
+    fn sees_sphere(&self, center: Vec3, radius: f32) -> bool {
+        self.0.iter().all(|p| p.dot(center.extend(1.0)) >= -radius)
     }
 }
 
@@ -201,31 +225,64 @@ impl SoldierVisuals {
         aspect: f32,
         views: [glam::Mat4; N],
     ) {
-        if !self.lod_view.enabled {
-            self.lod_view.choices.clear();
-            return;
-        }
-        self.lod_view.choices.clear();
-        self.lod_view
-            .choices
-            .resize(walk.sim.units.len(), Choice::Hidden);
-        self.lod_view.queue.clear();
-        let frusta = views.map(|vp| {
-            let r = [vp.row(0), vp.row(1), vp.row(2), vp.row(3)];
-            [
-                r[3] + r[0],
-                r[3] - r[0],
-                r[3] + r[1],
-                r[3] - r[1],
-                r[2],
-                r[3] - r[2],
-            ]
-            .map(|p| p / p.truncate().length())
-        });
+        let frusta = views.map(ViewFrustum::new);
         let view = camera.view();
         let zoom = walk.zoom_s;
         let tan_y = (camera.fov_y * 0.5).tan();
-        let tan_x = tan_y * aspect;
+        let bf2 = self.bf2;
+        self.prepare_candidates(walk, false, |center, radius| {
+            frusta
+                .iter()
+                .any(|f| f.sees_sphere(center, radius))
+                .then(|| {
+                    let p = view.transform_point3(center);
+                    let key = heap_key(bf2, p, radius, zoom, (camera.near, tan_y * aspect, tan_y));
+                    (-p.z, key)
+                })
+        });
+        self.lod_view.choose(bf2, zoom, false);
+    }
+
+    /// Share one choice across both eyes, including bodies visible in only one.
+    pub fn prepare_quest_stereo_view(&mut self, walk: &WalkSim, eyes: &[render::StereoView; 2]) {
+        let frusta = eyes.map(|eye| {
+            let [_, _, width, height] = eye.rect;
+            ViewFrustum::new(eye.camera.view_proj(width as f32 / height as f32))
+        });
+        let midpoint = eyes[0].camera.position.midpoint(eyes[1].camera.position);
+        let bf2 = self.bf2;
+        self.prepare_candidates(walk, true, |center, radius| {
+            frusta
+                .iter()
+                .any(|f| f.sees_sphere(center, radius))
+                .then(|| {
+                    let distance = center.distance(midpoint);
+                    let key = if bf2 {
+                        radius.powi(2) / distance.powi(2).fmax(1.0)
+                    } else {
+                        radius - distance
+                    };
+                    (distance, key)
+                })
+        });
+        // OpenXR supplies its own field of view, independent of walk.zoom_s.
+        self.lod_view.choose(bf2, 1.0, true);
+    }
+
+    fn prepare_candidates(
+        &mut self,
+        walk: &WalkSim,
+        quest_stereo: bool,
+        mut project: impl FnMut(Vec3, f32) -> Option<(f32, f32)>,
+    ) {
+        self.lod_view.choices.clear();
+        self.lod_view.queue.clear();
+        if !self.lod_view.enabled {
+            return;
+        }
+        self.lod_view
+            .choices
+            .resize(walk.sim.units.len(), Choice::Hidden);
         for (i, u) in walk.sim.units.iter().enumerate() {
             let Some(v) = self.units.get(i) else { continue };
             if u.droideka.is_some()
@@ -241,30 +298,25 @@ impl SoldierVisuals {
                 continue;
             };
             let saber = self.saber_visual(u.team, u.spec.class).is_some();
+            let high_only = sa.low.is_none() || saber;
+            if quest_stereo && high_only {
+                // The legacy Quest path lets each eye clip these meshes, rather
+                // than dropping both draws on the low-LOD sphere (or its fallback).
+                self.lod_view.choices[i] = Choice::High;
+                continue;
+            }
             // Never substitute another class's low mesh.
             let sphere = sa.lod.as_ref().map_or([0.0, 1.0, 0.0, 1.5], |l| l.sphere);
             let model = v.seat_model.unwrap_or_else(|| super::model_of(&u.soldier));
             let center = model.transform_point3(Vec3::from_slice(&sphere[..3]));
             let radius = sphere[3] + SPHERE_MARGIN + if saber { 1.0 } else { 0.0 };
-            if frusta.iter().all(|planes| {
-                planes
-                    .iter()
-                    .any(|p: &Vec4| p.dot(center.extend(1.0)) < -radius)
-            }) {
+            let Some((depth, key)) = project(center, radius) else {
                 continue;
-            }
-            // Missing companion preserves the previous full-detail draw at
-            // every distance, including old bakes. Saber bodies keep their
-            // existing draw alongside their separately submitted blade/trail
-            // passes; their LOD is outside this ordinary-soldier change.
-            if sa.low.is_none() || saber {
+            };
+            if high_only {
                 self.lod_view.choices[i] = Choice::High;
                 continue;
             }
-            let p = view.transform_point3(center);
-            let depth = -p.z;
-            let low = sa.low.is_some();
-            let key = heap_key(self.bf2, p, radius, zoom, (camera.near, tan_x, tan_y));
             let high_count = if self.bf2 {
                 2000
             } else {
@@ -276,11 +328,10 @@ impl SoldierVisuals {
                 radius,
                 key,
                 high_count,
-                low,
+                low: true,
                 player: i == walk.player.index as usize,
             });
         }
-        self.lod_view.choose(self.bf2, zoom);
     }
 
     pub fn soldier_lod_choices(&self) -> &[Choice] {
@@ -377,7 +428,7 @@ mod tests {
                         .collect(),
                     ..View::default()
                 };
-                view.choose(bf2, s);
+                view.choose(bf2, s, false);
                 let (mut high, mut low, mut hidden) = (0, 0, 0);
                 for (i, r) in rows.iter().enumerate() {
                     out += &format!("{state},{},{:?}\n", r[16], view.choices[i]);
@@ -397,7 +448,7 @@ mod tests {
     fn four_high_bodies_including_player_and_low_overflow() {
         for bf2 in [false, true] {
             let mut view = crowd(&[3.0, 8.0, 7.0, 6.0, 5.0, 4.0], bf2);
-            view.choose(bf2, 1.0);
+            view.choose(bf2, 1.0, false);
             assert_eq!(
                 view.choices,
                 [
@@ -414,10 +465,10 @@ mod tests {
     #[test]
     fn bf2_density_and_zoom() {
         let mut view = crowd(&[3.0, 20.0], true);
-        view.choose(true, 1.0);
+        view.choose(true, 1.0, false);
         assert_eq!(view.choices[1], Choice::Low);
         view.queue[1].key *= 4.0;
-        view.choose(true, 2.0);
+        view.choose(true, 2.0, false);
         assert_eq!(view.choices[1], Choice::High);
     }
     #[test]
@@ -427,7 +478,7 @@ mod tests {
             .chain([350.0])
             .collect();
         let mut view = crowd(&depths, false);
-        view.choose(false, 1.0);
+        view.choose(false, 1.0, false);
         assert_eq!(
             view.choices.iter().filter(|&&c| c == Choice::Low).count(),
             10
@@ -444,7 +495,7 @@ mod tests {
         }
         view.choices.fill(Choice::Hidden);
         view.far = Some(0.0);
-        view.choose(false, 1.0);
+        view.choose(false, 1.0, false);
         assert_eq!(
             view.choices
                 .iter()
@@ -460,7 +511,7 @@ mod tests {
             .collect();
         let mut view = crowd(&depths, false);
         view.queue.last_mut().unwrap().radius = 5.0;
-        view.choose(false, 1.0);
+        view.choose(false, 1.0, false);
         assert_eq!(
             view.choices[11],
             Choice::Low,
@@ -477,20 +528,124 @@ mod tests {
     fn bf2_far_scene_keeps_the_native_size_threshold() {
         let mut view = crowd(&[3.0, 40.0, 100.0], true);
         view.near = Some([1.0, 20.0, 30.0]);
-        view.choose(true, 1.0);
+        view.choose(true, 1.0, false);
         assert_eq!(view.choices, [Choice::High, Choice::Low, Choice::Hidden]);
+    }
+
+    #[test]
+    fn stereo_keeps_distant_bodies_and_caps_high_detail() {
+        for bf2 in [false, true] {
+            let depths: Vec<_> = (3..=8).chain(190..=205).map(|d| d as f32).collect();
+            let mut view = crowd(&depths, bf2);
+            view.far = Some(200.0);
+            view.choose(bf2, 1.0, true);
+            assert_eq!(&view.choices[..4], &[Choice::High; 4]);
+            assert!(view.choices[4..]
+                .iter()
+                .all(|&choice| choice == Choice::Low));
+        }
     }
 
     #[test]
     fn transition_band_consumes_far_slots_and_absent_low_never_fills_them() {
         let mut view = crowd(&[3.0, 110.0, 160.0], false);
         view.queue[2].low = false;
-        view.choose(false, 1.0);
+        view.choose(false, 1.0, false);
         assert_eq!(view.choices, [Choice::High, Choice::High, Choice::Hidden]);
     }
 
     mod real_content {
         use super::*;
+
+        #[test]
+        #[ignore = "requires staged BF2 trooper with a low companion"]
+        fn stereo_submits_troopers_visible_to_either_eye() {
+            use glam::Quat;
+
+            let root = std::path::PathBuf::from(
+                std::env::var_os("OPENBF_SOLDIER_LOD_ASSETS").expect("staged asset root"),
+            );
+            let mut team = crate::walk::TeamTemplate::default_trooper();
+            team.classes[0].geometry = Some("rep_inf_ep3trooper".into());
+            let teams = [team.clone(), team];
+            let mut vis = SoldierVisuals::load_cpu(&root, "bf2", &teams);
+            assert!(vis.assets[0].low.is_some());
+            vis.lod_view.near = Some([1.0, 100.0, 150.0]);
+            vis.lod_view.far = Some(200.0);
+            let base = render::Camera {
+                position: Vec3::new(0.0, 2.0, 0.0),
+                ..Default::default()
+            };
+            let cases = [
+                (
+                    Vec3::new(30.0, 0.0, 0.0),
+                    Quat::from_rotation_y(-90f32.to_radians()),
+                ),
+                (
+                    Vec3::new(0.0, 24.0, -8.0),
+                    Quat::from_rotation_x(70f32.to_radians()),
+                ),
+                (
+                    Vec3::new(240.0, 0.0, -240.0),
+                    Quat::from_rotation_y(-45f32.to_radians()),
+                ),
+                (Vec3::new(37.0, 0.0, -40.0), Quat::IDENTITY),
+                (Vec3::new(-37.0, 0.0, -40.0), Quat::IDENTITY),
+            ];
+            for (feet, head) in cases {
+                let mut walk = WalkSim::new(69, Vec3::ZERO, None);
+                walk.teams = teams.clone();
+                let enemy = walk
+                    .sim
+                    .spawn(&core::unit::UnitSpec::trooper(1, feet))
+                    .unwrap();
+                let index = enemy.index as usize;
+                // These posed test positions include a trooper above the player.
+                walk.sim.units[index].soldier.pos = feet;
+                let hash = walk.sim.hash();
+                vis.update(&walk, core::TICK_DT);
+                vis.prepare_view(&walk, &base, 1.0);
+                assert_eq!(vis.lod_view.choice(index), Choice::Hidden, "flat: {feet}");
+                let eyes = std::array::from_fn(|i| {
+                    let (x, left, right) = [
+                        (-0.032, -1.15f32, 0.55f32),
+                        (0.032, -0.55f32, 1.15f32),
+                    ][i];
+                    render::StereoView {
+                        camera: base.eye(
+                            base.position + head * (Vec3::X * x),
+                            head,
+                            [left.atan(), right.atan(), 0.9f32.atan(), -0.9f32.atan()],
+                        ),
+                        rect: [i as u32 * 512, 0, 512, 512],
+                    }
+                });
+                vis.prepare_quest_stereo_view(&walk, &eyes);
+                assert!(
+                    vis.posed_for(&walk, true).iter().any(|(i, ..)| *i == index),
+                    "stereo: {feet}"
+                );
+                if head == Quat::IDENTITY {
+                    let visible_eye = usize::from(feet.x > 0.0);
+                    let other_eye = eyes[1 - visible_eye];
+                    vis.prepare_quest_stereo_view(&walk, &[eyes[visible_eye]; 2]);
+                    assert_ne!(vis.lod_view.choice(index), Choice::Hidden, "{feet}");
+                    vis.prepare_quest_stereo_view(&walk, &[other_eye; 2]);
+                    assert_eq!(vis.lod_view.choice(index), Choice::Hidden, "{feet}");
+
+                    // A legacy bake without a low companion is submitted even
+                    // when the low-LOD sphere would exclude it. The eye renderer
+                    // clips the mesh, so edge triangles can still be visible.
+                    let low = vis.assets[0].low.take();
+                    vis.prepare_quest_stereo_view(&walk, &[other_eye; 2]);
+                    assert_eq!(vis.lod_view.choice(index), Choice::High, "{feet}");
+                    vis.prepare_view(&walk, &base, 1.0);
+                    assert_eq!(vis.lod_view.choice(index), Choice::Hidden, "{feet}");
+                    vis.assets[0].low = low;
+                }
+                assert_eq!(walk.sim.hash(), hash);
+            }
+        }
 
         /// Bake the two troopers into OPENBF_SOLDIER_LOD_ASSETS before running.
         /// Fails for missing content; never substitutes fixtures for the real mesh.
@@ -582,7 +737,9 @@ mod tests {
                                 )
                                 .unwrap();
                                 let changed = pixels
-                                    .as_chunks::<4>().0.iter()
+                                    .as_chunks::<4>()
+                                    .0
+                                    .iter()
                                     .zip(background.as_chunks::<4>().0)
                                     .filter(|(a, b)| a[..3] != b[..3])
                                     .count();

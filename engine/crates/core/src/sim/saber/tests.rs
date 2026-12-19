@@ -115,6 +115,65 @@ fn scene() -> (Sim, UnitHandle, UnitHandle) {
 }
 
 #[test]
+fn quest_saber_camera_follows_the_selected_view_without_spatial_combat() {
+    use crate::sim::{buttons, PadState, TrackedInfantry};
+
+    let (mut sim, hero, other) = scene();
+    let mut saber = sim.weapon_classes[0].clone();
+    saber.melee_class = true;
+    let class = sim.add_weapon_class(saber);
+    sim.unit_mut(hero).unwrap().weapon_class = class;
+
+    let first = PadState {
+        buttons: buttons::FIRST_PERSON,
+        ..Default::default()
+    };
+    let third = PadState::default();
+    let tracking = |unit| TrackedInfantry {
+        unit,
+        eye_offsets: None,
+        weapons: [None; 2],
+        support_wrist: None,
+        trigger_enabled: [false; 2],
+    };
+
+    sim.step(&[first]);
+    assert!(
+        !sim.unit(hero).unwrap().first_person_view(),
+        "desktop melee"
+    );
+    sim.tracked_infantry = Some(tracking(other));
+    sim.step(&[first]);
+    assert!(!sim.unit(hero).unwrap().first_person_view(), "other unit");
+
+    let chase = sim.unit(hero).unwrap().ideal_camera(sim.ground_rules, 1);
+    sim.tracked_infantry = Some(tracking(hero));
+    sim.step(&[first]);
+    let unit = sim.unit(hero).unwrap();
+    assert!(unit.first_person_view(), "Quest melee");
+    let eye = unit.ideal_camera(sim.ground_rules, 1);
+    assert!(eye.position.distance(chase.position) > 1.0);
+
+    sim.step(&[third]);
+    assert!(
+        !sim.unit(hero).unwrap().first_person_view(),
+        "third person selected"
+    );
+    sim.step(&[first]);
+    assert!(
+        sim.unit(hero).unwrap().first_person_view(),
+        "first person selected again"
+    );
+
+    sim.tracked_infantry = None;
+    sim.step(&[first]);
+    assert!(
+        !sim.unit(hero).unwrap().first_person_view(),
+        "Quest tracking cleared"
+    );
+}
+
+#[test]
 fn tracked_saber_hits_once_per_stroke_and_rearms_on_the_backswing() {
     use crate::sim::{TrackedCombat, TrackedHand};
     use glam::Quat;

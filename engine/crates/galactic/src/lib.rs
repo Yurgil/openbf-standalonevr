@@ -19,7 +19,7 @@ pub use economy::{
     apply_planet_income, apply_space_income, can_build_fleet, can_buy_card, can_buy_unit,
     card_on_sale, fleet_cost, IncomeBreakdown,
 };
-pub use galaxy::{is_baked, load_galaxy_def, Galaxy};
+pub use galaxy::{is_baked, load_galaxy_def, mount_quest_supplement, Galaxy};
 pub use mods::{
     apply_mod_content, missing_era_mod, missing_mods, scene_positions, ModEraInput, ModMapInput,
     FRONTIER_SLOTS,

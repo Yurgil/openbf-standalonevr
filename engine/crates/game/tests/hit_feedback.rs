@@ -144,7 +144,7 @@ fn hit_feedback_captures_all_four_sides_on_bf1_and_bf2_maps() {
         for _ in 0..40 {
             visuals.update(&walk, 1.0 / 30.0);
         }
-        let (before, before_guns) = visuals.first_person_draws(&walk, &camera);
+        let (before, before_guns) = visuals.first_person_draws(&walk, &camera, false);
         assert!(!before.is_empty(), "{game}: actual FPM arms required");
         assert!(!before_guns.is_empty(), "{game}: actual FPM gun required");
         walk.sim.tick += 1;
@@ -160,7 +160,7 @@ fn hit_feedback_captures_all_four_sides_on_bf1_and_bf2_maps() {
             taken: 1.0,
         }];
         visuals.update(&walk, 0.0);
-        let (after, after_guns) = visuals.first_person_draws(&walk, &camera);
+        let (after, after_guns) = visuals.first_person_draws(&walk, &camera, false);
         for (a, b) in before.iter().zip(&after) {
             assert_eq!(a.palette, b.palette);
             assert_eq!(a.model, b.model);

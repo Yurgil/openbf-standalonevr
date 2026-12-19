@@ -19,7 +19,7 @@ mod seat_switch;
 mod sight;
 
 use super::input::{buttons, PadState};
-use super::state::{Event, Sim};
+use super::state::{Event, ShotTrigger, Sim};
 use crate::collision::{HullFilter, Layers};
 use crate::fmath::FloatExt;
 use crate::projectile::{Bolt, Shooter};
@@ -89,6 +89,45 @@ impl Sim {
             barrel: (rot * gun::dir(aim.0, aim.1)).normalize(),
             gun,
         })
+    }
+
+    /// Where the next primary shot from the drawn seat pose is aimed,
+    /// before spread or guidance. Trace the barrel's line to obtain depth.
+    pub fn seat_reticle_hit(&self, u: UnitHandle) -> Option<Vec3> {
+        let m = self.unit(u)?.mount?;
+        let v = self.vehicle(m.vehicle).filter(|v| v.alive)?;
+        let seat = usize::from(m.seat);
+        let g = self
+            .seat_setup
+            .get(v.class as usize)?
+            .as_ref()?
+            .guns
+            .get(seat)?
+            .as_ref()?;
+        let w = g.weapons.first()?;
+        let st = v.guns.get(seat)?.as_ref()?;
+        let fixed = g.pilot && v.kind == VehicleKind::Flyer;
+        let riders: Vec<_> = v.seats.iter().filter_map(|s| s.occupant).collect();
+        let target = || {
+            let zoomed = st.zoom.is_some();
+            let eye = v.pos + v.rot * g.ray_eye(st.look, zoomed);
+            let dir = v.rot * gun::dir(st.look.0, st.look.1);
+            let eye =
+                self.chase_ray_origin(m, g, Some(u.index as usize), st.look, zoomed, (eye, dir));
+            self.aim_point(eye, dir, &riders, m.vehicle)
+        };
+        let turn = st.weapons.first()?.turns();
+        let turn = if g.turn.is_some() && !fixed && ring_differs(w) {
+            let want = turn_demand(g, st, (v.pos, v.rot), target());
+            ring_reach(g, w, want, st.rel, TICK_DT, st.target)
+                .and_then(|ring| (turn..turn + u64::from(ring.len)).find(|t| ring.opens(*t)))
+                .unwrap_or(turn)
+        } else {
+            turn
+        };
+        let point = g.next_point(0, turn);
+        let (origin, (dir, ..)) = seat_shot_frame(g, st, 0, point, (v.pos, v.rot), fixed, target);
+        Some(self.aim_point(origin, dir, &riders, m.vehicle))
     }
 
     /// A building turret's zoom (card VTURZ, `analysis/re-turret-draw.md` 4
@@ -516,19 +555,7 @@ impl Sim {
             // swings with the aim, and a muzzle far ahead of the pivot
             // (the cannon's 2.5 m) moved the asked direction against the
             // turn: from 5 m the aimer flipped about 4 deg every tick.
-            let next = g.next_point(0, st.weapons.first().map_or(0, |w| w.turns()));
-            let off = g.shot_point(0, next, st.aim, false) - g.pivot;
-            let d = gun::dir(st.aim.0, st.aim.1);
-            let from = pos + rot * (g.pivot + off - d * off.dot(d));
-            let w = (rot.inverse() * (target - from)).normalize_or_zero();
-            let w = if g.framed {
-                let [x, y, z] = gun::frame(st.look);
-                Vec3::new(w.dot(x), w.dot(y), w.dot(z))
-            } else if g.aimer_bind != Quat::IDENTITY {
-                g.aimer_bind.inverse() * w
-            } else {
-                w
-            };
+            let w = turn_demand(&g, &st, (pos, rot), target);
             reach = Some((w, st.rel));
             st.rel = ring_span(&g).unwrap_or(a).chase(st.rel, w, dt);
             st.aim = g.aim_of(st.look, st.rel);
@@ -622,6 +649,11 @@ impl Sim {
                 (None, 0) => p.pressed(buttons::FIRE),
                 (None, 1) => p.pressed(buttons::SECONDARY_FIRE),
                 _ => false,
+            };
+            let trigger = match (is_player, k) {
+                (true, 0) => Some(ShotTrigger::Primary),
+                (true, 1) => Some(ShotTrigger::Secondary),
+                _ => None,
             };
             let wc = &self.weapon_classes[w.class];
             let tow_track = ai && held && wc.ordnance.tow.is_some();
@@ -776,7 +808,14 @@ impl Sim {
                 .shaped(&self.weapon_classes[w.class].ordnance);
                 if is_player && self.weapon_classes[w.class].guided.is_some() {
                     if let Some(i) = driver {
-                        self.launch_seat_guided(i, w.class, m.vehicle, m.seat, origin, d);
+                        self.launch_seat_guided(
+                            i,
+                            w.class,
+                            m.vehicle,
+                            m.seat,
+                            (origin, d),
+                            trigger,
+                        );
                     }
                     continue;
                 }
@@ -811,7 +850,7 @@ impl Sim {
                     };
                     bolt.as_missile(&ord, &mc, target, &mut self.lcg);
                 }
-                self.note_bolt_shot(&mut bolt, origin, d);
+                self.note_bolt_shot(&mut bolt, origin, d, trigger);
                 self.launch_round_from(bolt, false, Some(beam_seat));
                 if self.weapon_classes[w.class].secondary.is_some() {
                     let round = st.weapons[k].count_secondary_round();
@@ -842,6 +881,59 @@ impl Sim {
         }
         self.vehicles[vi].guns[seat] = Some(st);
     }
+}
+
+fn turn_demand(g: &GunSetup, st: &GunState, (pos, rot): (Vec3, Quat), target: Vec3) -> Vec3 {
+    let next = g.next_point(0, st.weapons.first().map_or(0, |w| w.turns()));
+    let off = g.shot_point(0, next, st.aim, false) - g.pivot;
+    let d = gun::dir(st.aim.0, st.aim.1);
+    let from = pos + rot * (g.pivot + off - d * off.dot(d));
+    let w = (rot.inverse() * (target - from)).normalize_or_zero();
+    if g.framed {
+        let [x, y, z] = gun::frame(st.look);
+        Vec3::new(w.dot(x), w.dot(y), w.dot(z))
+    } else if g.aimer_bind != Quat::IDENTITY {
+        g.aimer_bind.inverse() * w
+    } else {
+        w
+    }
+}
+
+/// The seat's muzzle and spread basis before firing. Only an independently
+/// converging barrel needs the point on the seat camera's ray.
+fn seat_shot_frame(
+    g: &GunSetup,
+    st: &GunState,
+    channel: usize,
+    point: Option<usize>,
+    (pos, rot): (Vec3, Quat),
+    fixed: bool,
+    target: impl FnOnce() -> Vec3,
+) -> (Vec3, (Vec3, Vec3, Vec3)) {
+    let w = &g.weapons[channel];
+    let target = point
+        .filter(|&p| g.turn.is_none() && (!fixed || w.fire_limits.get(p).is_some()))
+        .map(|_| target());
+    // A separate aimer converges from its own node. Using the muzzle as
+    // its pivot can turn the shot backwards when the target is close.
+    let own_aim = point.filter(|_| !fixed).and_then(|p| {
+        if g.turn.is_some() {
+            barrel_aim(g, w, p, st.look, st.rel, st.target)
+        } else {
+            GunSetup::line_aim(w, p, rot.inverse() * (target? - pos)).map(|(aim, _)| aim)
+        }
+    });
+    let aim = own_aim.unwrap_or(st.aim);
+    let origin = pos + rot * g.shot_point(channel, point, aim, fixed);
+    let fwd = (rot * gun::dir(aim.0, aim.1)).normalize();
+    if let (None, Some(point), Some(target)) = (own_aim, point, target) {
+        return (
+            origin,
+            ring_aim(g, w.fire_limits.get(point), rot, origin, target, fwd),
+        );
+    }
+    let right = fwd.cross(Vec3::Y).try_normalize().unwrap_or(Vec3::X);
+    (origin, (fwd, right, right.cross(fwd).normalize()))
 }
 
 /// Does `w`'s fire ring hang its barrels on aimers of their own limits (the

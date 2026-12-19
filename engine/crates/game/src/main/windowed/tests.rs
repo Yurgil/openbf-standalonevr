@@ -157,7 +157,7 @@ fn spawn_pointer_hovers_selects_and_accepts_side_and_map_rows() {
         structures: Vec::new(),
         droids: std::collections::HashMap::new(),
     });
-    a.walk = Some((walk, render::MeshHandle::default()));
+    a.walk = Some((Box::new(walk), render::MeshHandle::default()));
     fn sim(a: &App) -> &core::sim::Sim {
         &a.walk.as_ref().unwrap().0.sim
     }
@@ -301,8 +301,58 @@ fn behind_spawn_screen(stage: core::sim::SpawnStage) -> App {
     let mut walk = game::walk::WalkSim::new(42, glam::Vec3::ZERO, None);
     walk.sim.spawn_stage[0] = stage;
     walk.sim.units[walk.player.index as usize].alive = false;
-    a.walk = Some((walk, render::MeshHandle::default()));
+    a.walk = Some((Box::new(walk), render::MeshHandle::default()));
     a
+}
+
+#[test]
+fn decided_solo_round_holds_the_world_and_advances_the_results() {
+    use game::round_end::{Phase, Result};
+
+    for (campaign, winner, result) in [
+        (None, 0, Result::Victory),
+        (None, 1, Result::Defeat),
+        (Some(1), 0, Result::Victory),
+        (Some(1), 1, Result::Defeat),
+    ] {
+        let mut app = behind_spawn_screen(core::sim::SpawnStage::Alive);
+        app.active_campaign = campaign;
+        if let Some(mission) = campaign {
+            app.profile.campaign.unlocked = (mission + 1) as u8;
+        }
+        app.walk.as_mut().unwrap().0.sim.outcome = Some(winner);
+        app.paused = true;
+        assert!(!app.round_end_can_advance());
+        app.paused = false;
+
+        assert!(app.frozen());
+        assert!(app.round_end_can_advance());
+        let walk = &mut app.walk.as_mut().unwrap().0;
+        let tick = walk.sim.tick;
+        let idle = ui::stats::Pad::default();
+        walk.follow_round_end(0.1, idle, None, true);
+        let end = walk.round_end.as_ref().unwrap();
+        assert_eq!((end.result, end.phase), (result, Phase::Banner));
+        walk.follow_round_end(8.0, idle, None, true);
+        walk.follow_round_end(2.0, idle, None, true);
+        assert!(walk.round_end.as_ref().unwrap().wants_stats());
+        let pages = stats_pages(walk, &app.feed, &app.profile.career);
+        walk.round_end.as_mut().unwrap().stats = Some(pages);
+        assert!(walk.follow_round_end(31.0, idle, None, true).0);
+        assert_eq!(walk.sim.tick, tick);
+
+        app.round_over = true;
+        app.leave_battle();
+        assert!(matches!(app.screen, Screen::Shell));
+        assert!(app.walk.is_none());
+        if let Some(mission) = campaign {
+            let menus = &app.front.as_ref().unwrap().menus;
+            assert_eq!(menus.page, ui::shell_ps2::Page::CampaignSaves);
+            let won = result == Result::Victory;
+            assert_eq!(menus.campaign_selected, mission + usize::from(won));
+            assert_eq!(app.profile.campaign.completed_mask != 0, won);
+        }
+    }
 }
 
 /// Issue #128 on a LAN: the pad's pick leaves the window (`Kbm::consumed`)
@@ -815,7 +865,7 @@ fn pause_audio_follows_the_battle_pause_only() {
     assert!(!a.game_audio_paused(), "shell, paused flag left over");
     a.screen = Screen::Battle;
     a.walk = Some((
-        game::walk::WalkSim::new(42, glam::Vec3::ZERO, None),
+        Box::new(game::walk::WalkSim::new(42, glam::Vec3::ZERO, None)),
         render::MeshHandle::default(),
     ));
     assert!(a.game_audio_paused(), "battle pause menu");
@@ -1079,7 +1129,7 @@ fn leave_battle_clears_pause_state_and_sounds() {
     );
     a.screen = Screen::Battle;
     a.walk = Some((
-        game::walk::WalkSim::new(42, glam::Vec3::ZERO, None),
+        Box::new(game::walk::WalkSim::new(42, glam::Vec3::ZERO, None)),
         render::MeshHandle::default(),
     ));
     a.paused = true;
@@ -1217,7 +1267,7 @@ fn a_keyboard_player_at_local_one_clicks_a_post_on_their_own_spawn_page() {
     }
     assert_eq!(walk.sim.spawn_stage[1], SpawnStage::Map);
     let post0 = walk.sim.spawn_post_choice[0];
-    a.walk = Some((walk, render::MeshHandle::default()));
+    a.walk = Some((Box::new(walk), render::MeshHandle::default()));
     fn sim(a: &App) -> &core::sim::Sim {
         &a.walk.as_ref().unwrap().0.sim
     }

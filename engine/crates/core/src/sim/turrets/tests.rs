@@ -294,6 +294,7 @@ fn blasts_and_bolts_hurt_it_by_the_building_scale_until_it_explodes() {
             pitch_spread: 0.0,
             yaw_spread: 0.0,
         }],
+        None,
     );
     run(&mut sim, 0.5);
     assert!(

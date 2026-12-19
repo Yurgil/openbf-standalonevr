@@ -30,6 +30,16 @@ const INVISIBLE_POSTS: [&str; 2] = [
 const PROP_TEAM: u32 = 2_734_521_612;
 
 pub fn upload_scene(r: &mut Renderer, scene: &Scene) -> Result<SceneGpu> {
+    // The coarse sheet has a different height and texture over the same
+    // footprint. A radial switch between the two leaves a ring in VR.
+    upload_scene_with_terrain_lod(r, scene, !cfg!(target_os = "android"))
+}
+
+pub(super) fn upload_scene_with_terrain_lod(
+    r: &mut Renderer,
+    scene: &Scene,
+    allow_terrain_lod: bool,
+) -> Result<SceneGpu> {
     let mut textures: HashMap<String, BoundTexture> = HashMap::new();
     let mut draws = Vec::new();
     let mut census = Census::default();
@@ -47,15 +57,17 @@ pub fn upload_scene(r: &mut Renderer, scene: &Scene) -> Result<SceneGpu> {
             .and_then(|s| s.low_res_terrain.as_ref())
             .is_some_and(|name| scene.textures.contains_key(&name.to_ascii_lowercase()));
     let terrain_lod = super::look::terrain_lod_range(
-        true,
+        allow_terrain_lod,
         sheet_available,
         &scene.manifest.lighting,
         scene.manifest.sky.as_ref(),
     );
-    let terrain_far = terrain_lod.map(|r| r.0).or(cull.map(|c| c.terrain));
+    let terrain_cull = cull.filter(|_| allow_terrain_lod);
+    let detailed_far = terrain_cull.map(|c| c.terrain);
+    let terrain_far = terrain_lod.map(|r| r.0).or(detailed_far);
     let sheet_range = terrain_lod.or_else(|| {
-        lowres_enabled()
-            .then(|| lowres_range(cull, &scene.manifest.lighting, scene.manifest.sky.as_ref()))
+        (allow_terrain_lod && lowres_enabled())
+            .then(|| lowres_range(terrain_cull, &scene.manifest.lighting, scene.manifest.sky.as_ref()))
             .flatten()
     });
 
@@ -159,7 +171,7 @@ pub fn upload_scene(r: &mut Renderer, scene: &Scene) -> Result<SceneGpu> {
             sheet: terrain_end,
             near,
             far,
-            detailed_far: cull.map(|c| c.terrain),
+            detailed_far,
             enabled: true,
         });
 

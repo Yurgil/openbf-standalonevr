@@ -111,6 +111,7 @@ fn main() -> Result<()> {
         fov_y: 50.0f32.to_radians(),
         near: 0.1,
         far: 2000.0,
+        frustum_tangents: None,
     };
     for aimed in [false, true] {
         let v = &mut walk.sim.vehicles[slot];

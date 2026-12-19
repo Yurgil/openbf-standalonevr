@@ -2,7 +2,7 @@
 //! collision, detonation and control return. Follows
 //! `analysis/re-guided-rockets.md` (card GUIDED).
 
-use super::{buttons, Event, PadState, Sim};
+use super::{buttons, Event, PadState, ShotTrigger, Sim};
 use crate::collision::{HullFilter, Layers};
 use crate::guided::{GuidedClass, GuidedEnd, GuidedRocket, COLLISION_RADIUS_PROVISIONAL as RADIUS};
 use crate::projectile::{Hit, Target};
@@ -53,7 +53,13 @@ impl Sim {
         locked || has || release
     }
 
-    pub(super) fn launch_guided(&mut self, i: usize, weapon_class: usize) {
+    pub(super) fn launch_guided(
+        &mut self,
+        i: usize,
+        weapon_class: usize,
+        tracked: Option<(Vec3, (Vec3, Vec3, Vec3))>,
+        trigger: Option<ShotTrigger>,
+    ) {
         let Some(c) = self.weapon_classes[weapon_class].guided.as_ref() else {
             return;
         };
@@ -62,10 +68,14 @@ impl Sim {
         if self.weapon_locked(u, weapon_class) || self.guided.iter().any(|r| r.owner == owner) {
             return;
         }
-        let (fwd, right, up) = u.aim_frame();
-        let offset = c.spawn_offset;
-        let origin = u.muzzle();
-        let pos = u.soldier.pos + right * offset.x + up * offset.y + fwd * offset.z;
+        let (origin, pos, fwd) = if let Some((at, (fwd, _, _))) = tracked {
+            (at, at, fwd)
+        } else {
+            let (fwd, right, up) = u.aim_frame();
+            let offset = c.spawn_offset;
+            let pos = u.soldier.pos + right * offset.x + up * offset.y + fwd * offset.z;
+            (u.muzzle(), pos, fwd)
+        };
         self.next_guided_id = self
             .next_guided_id
             .checked_add(1)
@@ -99,6 +109,7 @@ impl Sim {
             weapon_class: weapon_class as u32,
             origin,
             dir: fwd,
+            trigger,
         });
     }
 
@@ -108,8 +119,8 @@ impl Sim {
         weapon_class: usize,
         vehicle: crate::vehicle::VehicleHandle,
         seat: u8,
-        muzzle: Vec3,
-        dir: Vec3,
+        (muzzle, dir): (Vec3, Vec3),
+        trigger: Option<ShotTrigger>,
     ) {
         let owner = self.handle(i);
         let Some(c) = self.weapon_classes[weapon_class].guided.as_ref() else {
@@ -163,6 +174,7 @@ impl Sim {
             weapon_class: weapon_class as u32,
             origin: muzzle,
             dir: fwd,
+            trigger,
         });
     }
 

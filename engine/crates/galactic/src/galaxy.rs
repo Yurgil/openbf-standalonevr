@@ -21,6 +21,45 @@ pub fn is_baked(assets_dir: &Path) -> bool {
         && pak::is_file(assets_dir.join("bf2_gal1/manifest.ron"))
 }
 
+/// Older Quest campaign packs already have the galaxy scene. Fill only the
+/// missing GC files from the player's separate bake, before the shell starts.
+/// A complete pack wins, even if a previous supplement remains on disk.
+pub fn mount_quest_supplement(assets: &Path, dir: &Path) -> Result<bool, String> {
+    const ID: &str = "quest-galactic";
+    const DEFINITION: &str = "galactic/galaxy.ron";
+    let mut layers = pak::current_overlays();
+    if layers.iter().any(|layer| layer.id == ID) {
+        layers.retain(|layer| layer.id != ID);
+        pak::set_overlays(layers.clone());
+    }
+    let path = dir.join("galaxy.ron");
+    if !path.is_file()
+        || !pak::is_file(assets.join("bf2_gal1/manifest.ron"))
+        || pak::is_file(assets.join(DEFINITION))
+    {
+        return Ok(false);
+    }
+    load_galaxy_def(&path)?;
+    let mut entries = BTreeMap::from([(DEFINITION.to_owned(), Some(path))]);
+    for name in manifest::galactic::GC_SHELL_TEXTURES {
+        let sheet = dir.join("textures").join(format!("{name}.ktx2"));
+        let key = format!("common_bf2/shell/textures/{name}.ktx2");
+        if sheet.is_file() && !pak::is_file(assets.join(&key)) {
+            entries.insert(key, Some(sheet));
+        }
+    }
+    layers.push(pak::OverlayLayer {
+        id: ID.to_owned(),
+        mount_name: "assets_baked".to_owned(),
+        rule: pak::OverlayRule::Overrides {
+            entries,
+            scope: None,
+        },
+    });
+    pak::set_overlays(layers);
+    Ok(true)
+}
+
 /// Load and validate `galactic/galaxy.ron`.
 ///
 /// Any missing file, parse error, format mismatch, or validation error returns

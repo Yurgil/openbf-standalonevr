@@ -459,7 +459,7 @@ pub(super) struct Prepared {
 
 /// The scene alone (the tests' event-thread build).
 #[cfg(test)]
-pub(super) fn prepare(dir: PathBuf, mode: String) -> anyhow::Result<Worker<Prepared>> {
+pub(super) fn prepare(dir: PathBuf, mode: String) -> anyhow::Result<Worker<Box<Prepared>>> {
     prepare_round(dir, mode, None)
 }
 
@@ -469,7 +469,7 @@ pub(super) fn prepare_round(
     dir: PathBuf,
     mode: String,
     job: Option<super::round_prep::RoundJob>,
-) -> anyhow::Result<Worker<Prepared>> {
+) -> anyhow::Result<Worker<Box<Prepared>>> {
     Worker::spawn(move || {
         game::assets::scope_overlays_to_map(&dir);
         let key = game::assets::prefetch::load_key(&dir, &mode);
@@ -481,7 +481,7 @@ pub(super) fn prepare_round(
                     let n = game::assets::prefetch::warm(&key);
                     (n, t.elapsed().as_secs_f64() * 1000.0)
                 });
-            let prepared = (|| -> anyhow::Result<Prepared> {
+            let prepared = (|| -> anyhow::Result<Box<Prepared>> {
                 let started = Instant::now();
                 let layers = job
                     .as_ref()
@@ -516,12 +516,12 @@ pub(super) fn prepare_round(
                 }
                 let cpu_ms = started.elapsed().as_secs_f64() * 1000.0;
                 let round = job.map(|j| j.build(&scene)).transpose()?;
-                Ok(Prepared {
+                Ok(Box::new(Prepared {
                     scene,
                     load,
                     cpu_ms,
                     round,
-                })
+                }))
             })();
             if let Ok((n, ms)) = warm.map(|h| h.join().unwrap_or((0, 0.0))) {
                 println!("loading: prefetch key={key} decoded={n} warm_ms={ms:.3}");
@@ -897,17 +897,22 @@ pub(super) struct Loading {
     pub started: Instant,
     pub playback: Playback,
     pub display: Display,
-    pub worker: Worker<Prepared>,
-    pub ready: Option<Prepared>,
+    pub worker: Worker<Box<Prepared>>,
+    pub ready: Option<Box<Prepared>>,
     pub shown: bool,
     pub cues: Option<Cues>,
     /// A LAN round start's installed battle, held behind the last image
     /// until the host's start (issue #168).
-    pub held: Option<super::Held>,
+    pub held: Option<Box<super::Held>>,
     /// The heartbeat line, the frames drawn, and when this loading was
     /// last drawn or stepped unpainted.
     pub beat: Heartbeat,
 }
+
+// The event loop moves this state during every handoff, including failed
+// loads. Keep its inline size small enough for GameActivity's native stack.
+#[cfg(target_os = "android")]
+const _: () = assert!(std::mem::size_of::<Loading>() <= 4096);
 
 /// Use the input layer's existing unified/raw HID filtering on loading too:
 /// one physical controller exposed twice must not turn one press into a skip,
@@ -940,6 +945,10 @@ impl super::App {
     }
 
     pub(super) fn any_pad_button_down(&self) -> bool {
+        #[cfg(target_os = "android")]
+        if self.touch.button_bits() != 0 {
+            return true;
+        }
         self.gilrs.as_ref().is_some_and(pad_buttons_down)
     }
 

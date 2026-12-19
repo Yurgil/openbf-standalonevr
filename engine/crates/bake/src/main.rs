@@ -592,6 +592,11 @@ fn main() -> Result<()> {
         Some("load-layout") if args.len() == 4 => {
             bake::loadscreen::bake_loading_layout(&ci(&args[2]), &args[3])
         }
+        Some("quest-galactic") if args.len() == 5 => bake::galactic::quest_supplement(
+            Path::new(&ci(&args[2])),
+            Path::new(&args[3]),
+            Path::new(&args[4]),
+        ),
         Some("galactic") if args.len() == 5 || (args.len() == 6 && args[5] == "--pc-lvl-dir") => {
             // <SHELL.LVL> <baked bf2_gal1 dir> <out dir> [--pc-lvl-dir]: never fails the
             // rebake; a reason is printed when no galaxy is written.
@@ -704,6 +709,7 @@ fn main() -> Result<()> {
                  \x20 bake classes    <file.lvl>   <out.ron> [--only a,b]  entc/wpnc/ordc/expc props\n\
                  \x20 bake world-anims <map.lvl>  <mapdir>       world animations and groups\n\
                  \x20 bake loadscreen <load.lvl>   <mapdir>       load screen sequence/pool\n\
+                 \x20 bake quest-galactic <SHELL.LVL> <openbf.pak> <new-dir>   Quest campaign pack supplement\n\
                  \x20 bake galactic <SHELL.LVL> <bf2_gal1-dir> <out-dir> [--pc-lvl-dir]   Galactic Conquest galaxy.ron\n\
                  \x20 bake load-orbits <gal1.lvl>  <common-dir>   BF2 loading orbit views\n\
                  \x20 bake load-layout <load.lvl>  <common-dir>   BF1 loading layout and sprites\n\

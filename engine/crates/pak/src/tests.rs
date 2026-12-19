@@ -722,9 +722,21 @@ fn overlay_canonical_keys_handle_mixed_case_removals_and_patch_stack() {
     std::fs::create_dir_all(hi_dir.join("classes")).unwrap();
     std::fs::create_dir_all(lo_dir.join("classes")).unwrap();
 
-    std::fs::write(stock_dir.join("side_bf2/textures/trooper.ktx2"), b"stock-tex").unwrap();
-    std::fs::write(stock_dir.join("side_bf2/textures/cloth.ktx2"), b"stock-cloth").unwrap();
-    std::fs::write(stock_dir.join("side_bf2/textures/fallback.ktx2"), b"stock-fb").unwrap();
+    std::fs::write(
+        stock_dir.join("side_bf2/textures/trooper.ktx2"),
+        b"stock-tex",
+    )
+    .unwrap();
+    std::fs::write(
+        stock_dir.join("side_bf2/textures/cloth.ktx2"),
+        b"stock-cloth",
+    )
+    .unwrap();
+    std::fs::write(
+        stock_dir.join("side_bf2/textures/fallback.ktx2"),
+        b"stock-fb",
+    )
+    .unwrap();
     std::fs::write(hi_dir.join("side_bf2/textures/trooper.ktx2"), b"hi-tex").unwrap();
     std::fs::write(hi_dir.join("classes/bf2_imp.patch.ron"), "hi-patch").unwrap();
     std::fs::write(lo_dir.join("classes/bf2_imp.patch.ron"), "lo-patch").unwrap();
@@ -783,9 +795,11 @@ fn overlay_canonical_keys_handle_mixed_case_removals_and_patch_stack() {
         b"stock-tex"
     );
     assert!(is_file(stock_dir.join("side_bf2/textures/cloth.ktx2")));
-    assert!(read_override_stack(stock_dir.join("classes/bf2_imp.patch.ron"))
-        .unwrap()
-        .is_empty());
+    assert!(
+        read_override_stack(stock_dir.join("classes/bf2_imp.patch.ron"))
+            .unwrap()
+            .is_empty()
+    );
 
     set_overlay_scope(None);
     assert_eq!(
@@ -797,4 +811,33 @@ fn overlay_canonical_keys_handle_mixed_case_removals_and_patch_stack() {
     set_overlay_scope(None);
     unmount_for_test(&stock_dir);
     let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn external_selection_checks_mounts_and_keeps_the_archive_across_activity_reopen() {
+    let d = scratch("external_select");
+    let entries = fixture_entries(&d);
+    let pack = d.join(PAK_NAME);
+    write_pack_at(&d.join("exe"), &d.join("out"), &pack, &entries, 1).unwrap();
+    let active = OnceLock::new();
+    assert!(select_in(&active, &pack, &["missing"]).is_err());
+    assert!(active.get().is_none());
+    select_in(&active, &pack, &["assets"]).unwrap();
+    let arc = active.get().unwrap().as_ref().unwrap().archive.clone();
+    select_in(&active, &pack, &["assets"]).unwrap();
+    assert!(Arc::ptr_eq(
+        &arc,
+        &active.get().unwrap().as_ref().unwrap().archive
+    ));
+    assert_eq!(
+        select_in(&active, &d.join("different.pak"), &["assets"])
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::AlreadyExists
+    );
+    let mount = d.join("selected_assets");
+    mount_archive_for_test(&mount, "assets", arc);
+    assert_eq!(read(&mount.join("y.bin")).unwrap(), b"raw stream");
+    unmount_for_test(&mount);
+    let _ = std::fs::remove_dir_all(d);
 }

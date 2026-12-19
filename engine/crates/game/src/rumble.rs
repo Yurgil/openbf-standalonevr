@@ -1,8 +1,9 @@
 //! Console controller feedback from the local pilot's or soldier's tick.
 
 use core::fmath::FloatExt;
-use core::sim::{Event, Sim};
+use core::sim::{buttons, Event, ShotTrigger, Sim};
 use core::{unit::UnitHandle, vehicle::Mount};
+use gilrs::Button;
 use input::RumbleMotor;
 
 #[derive(Default)]
@@ -17,23 +18,28 @@ impl TickFeedback {
         player: UnitHandle,
         prior_mount: Option<Mount>,
         on_fire: bool,
-    ) -> Option<Pulse> {
+        touch_fire_hands: TouchFireHands,
+    ) -> Option<Feedback> {
         if let Some(impact) = for_tick(sim, player, prior_mount) {
             let ms = impact[0].duration_ms.max(impact[1].duration_ms);
             self.next_fire = sim.tick + (u64::from(ms) * u64::from(core::TICK_HZ)).div_ceil(1000);
-            return Some(impact);
+            return Some(Feedback {
+                pulse: impact,
+                hands: TouchHands::Both,
+            });
         }
         if !on_fire || sim.tick < self.next_fire {
             return None;
         }
-        let shot = sim.events.iter().any(|event| {
+        let mut hands: Option<TouchHands> = None;
+        for event in &sim.events {
             let Event::Shot {
-                unit, weapon_class, ..
+                unit, weapon_class, trigger, ..
             } = *event
             else {
-                return false;
+                continue;
             };
-            unit == player
+            let local_shot = unit == player
                 && sim
                     .weapon_classes
                     .get(weapon_class as usize)
@@ -44,20 +50,116 @@ impl TickFeedback {
                             && w.force.is_none()
                             && w.saber.is_none()
                             && w.saber_throw.is_none()
-                    })
-        });
-        if !shot {
-            return None;
+                    });
+            if local_shot {
+                let hand = touch_fire_hands.for_shot(trigger);
+                hands = Some(match hands {
+                    Some(previous) if previous != hand => TouchHands::Both,
+                    _ => hand,
+                });
+                if hands == Some(TouchHands::Both) {
+                    break;
+                }
+            }
         }
+        let hands = hands?;
         // PROVISIONAL (ours): a short, rate-limited firing cue.
         // measure: refine with authored weapon vibration and controller playtests.
         self.next_fire = sim.tick + u64::from(core::TICK_HZ).div_ceil(8);
-        Some([motor(0.42, 55), motor(0.20, 45)])
+        Some(Feedback {
+            pulse: [motor(0.42, 55), motor(0.20, 45)],
+            hands,
+        })
     }
 }
 
 /// Weak and strong motor magnitude and duration in milliseconds.
 pub type Pulse = [RumbleMotor; 2];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum TouchHands {
+    Left = 1,
+    Right = 2,
+    Both = 3,
+}
+
+/// The hands associated with logical fire channels in the sampled Touch layout.
+#[derive(Clone, Copy)]
+pub struct TouchFireHands {
+    primary: TouchHands,
+    secondary: TouchHands,
+}
+
+impl Default for TouchFireHands {
+    fn default() -> Self {
+        Self {
+            primary: TouchHands::Both,
+            secondary: TouchHands::Both,
+        }
+    }
+}
+
+impl TouchFireHands {
+    pub fn from_mapping(mapping: &input::Mapping) -> Self {
+        let hand_for = |channel| {
+            mapping
+                .table
+                .iter()
+                .filter(|(_, actions)| actions & channel != 0)
+                // Physical controls exposed by the OpenXR Touch sample.
+                .filter_map(|(button, _)| match button {
+                    Button::LeftTrigger
+                    | Button::LeftTrigger2
+                    | Button::LeftThumb
+                    | Button::West
+                    | Button::North
+                    | Button::Start => Some(TouchHands::Left),
+                    Button::RightTrigger
+                    | Button::RightTrigger2
+                    | Button::RightThumb
+                    | Button::South
+                    | Button::East => Some(TouchHands::Right),
+                    _ => None,
+                })
+                .reduce(|a, b| if a == b { a } else { TouchHands::Both })
+                .unwrap_or(TouchHands::Both)
+        };
+        Self {
+            primary: hand_for(buttons::FIRE),
+            secondary: hand_for(buttons::SECONDARY_FIRE),
+        }
+    }
+
+    fn for_shot(self, trigger: Option<ShotTrigger>) -> TouchHands {
+        match trigger {
+            Some(ShotTrigger::Primary) => self.primary,
+            Some(ShotTrigger::Secondary) => self.secondary,
+            None => TouchHands::Both,
+        }
+    }
+}
+
+pub struct Feedback {
+    pub pulse: Pulse,
+    pub hands: TouchHands,
+}
+
+impl Feedback {
+    /// Touch has one actuator per hand. Use the strongest active motor
+    /// and the longest active duration from the existing gamepad pulse.
+    pub fn touch_vibration(&self, strength: f32) -> Option<(f32, i64)> {
+        let (amplitude, ms) = self
+            .pulse
+            .into_iter()
+            .filter(|m| m.duration_ms != 0 && m.magnitude > 0.0)
+            .fold((0.0_f32, 0), |(a, ms), m| {
+                (a.max(m.magnitude), ms.max(m.duration_ms))
+            });
+        let amplitude = (amplitude * strength).clamp(0.0, 1.0);
+        (amplitude > 0.0).then_some((amplitude, i64::from(ms) * 1_000_000))
+    }
+}
 
 fn motor(magnitude: f32, duration_ms: u32) -> RumbleMotor {
     RumbleMotor {
@@ -215,12 +317,14 @@ mod tests {
             weapon_class: class as u32,
             origin: Vec3::ZERO,
             dir: Vec3::NEG_Z,
+            trigger: None,
         };
         sim.events.push(shot);
         let mut feedback = TickFeedback::default();
-        assert!(feedback.pulse(&sim, player, None, false).is_none());
-        assert!(feedback.pulse(&sim, player, None, true).is_some());
-        assert!(feedback.pulse(&sim, player, None, true).is_none());
+        let hands = TouchFireHands::default();
+        assert!(feedback.pulse(&sim, player, None, false, hands).is_none());
+        assert!(feedback.pulse(&sim, player, None, true, hands).is_some());
+        assert!(feedback.pulse(&sim, player, None, true, hands).is_none());
         sim.events.push(Event::Hit {
             direct: true,
             shooter: player,
@@ -232,10 +336,152 @@ mod tests {
             dealt: 1.0,
             taken: 1.0,
         });
-        let impact = feedback.pulse(&sim, player, None, true).unwrap();
-        assert!(impact[0].duration_ms > 55);
+        let impact = feedback.pulse(&sim, player, None, true, hands).unwrap();
+        assert!(impact.pulse[0].duration_ms > 55);
+        assert_eq!(impact.hands, TouchHands::Both);
         sim.tick += 5;
         sim.events = vec![shot];
-        assert!(feedback.pulse(&sim, player, None, true).is_none());
+        assert!(feedback.pulse(&sim, player, None, true, hands).is_none());
+    }
+
+    #[test]
+    fn actual_pilot_shots_follow_stock_and_swapped_touch_triggers() {
+        use crate::control_layout;
+        use core::sim::PadState;
+        use ui::menu::ControlContext::Starfighter;
+
+        let stock = input::Mapping::default();
+        let mut layout: Vec<_> = control_layout::gamepad_defaults(Starfighter, &stock)
+            .into_iter()
+            .map(Option::unwrap)
+            .collect();
+        assert_eq!(layout[..2], [Button::RightTrigger2, Button::LeftTrigger2]);
+
+        // Test the legacy fallback, a saved stock layout, and the same layout
+        // with Fire moved left and Secondary fire moved right.
+        let saved_stock = control_layout::gamepad(Starfighter, &layout).unwrap();
+        layout.swap(0, 1);
+        let swapped = control_layout::gamepad(Starfighter, &layout).unwrap();
+        for (mapping, [left, right]) in [
+            (stock, [ShotTrigger::Secondary, ShotTrigger::Primary]),
+            (saved_stock, [ShotTrigger::Secondary, ShotTrigger::Primary]),
+            (swapped, [ShotTrigger::Primary, ShotTrigger::Secondary]),
+        ] {
+            let hands = TouchFireHands::from_mapping(&mapping);
+            for (button, trigger, hand) in [
+                (Button::LeftTrigger2, left, TouchHands::Left),
+                (Button::RightTrigger2, right, TouchHands::Right),
+            ] {
+                let (mut sim, pilot) = armed_starfighter();
+                let buttons = mapping
+                    .table
+                    .iter()
+                    .find_map(|&(key, bits)| (key == button).then_some(bits))
+                    .unwrap();
+                sim.step(&[PadState {
+                    buttons,
+                    ..PadState::default()
+                }]);
+                assert!(sim.events.iter().any(|event| matches!(
+                    event,
+                    Event::Shot { unit, trigger: Some(channel), .. }
+                        if *unit == pilot && *channel == trigger
+                )));
+                let mut feedback = TickFeedback::default();
+                let result = feedback.pulse(&sim, pilot, None, true, hands).unwrap();
+                // An exact match rules out a pulse on the opposite hand too.
+                assert_eq!(result.hands, hand, "{button:?} fired {trigger:?}");
+                assert_eq!(result.pulse, [motor(0.42, 55), motor(0.20, 45)]);
+                assert_eq!(result.touch_vibration(0.5), Some((0.21, 55_000_000)));
+                assert!(feedback.pulse(&sim, pilot, None, true, hands).is_none());
+            }
+        }
+    }
+
+    fn armed_starfighter() -> (Sim, UnitHandle) {
+        use core::vehicle::flyer::FlightPhase;
+        use core::vehicle::gun::{GunSetup, GunWeapon};
+        use core::vehicle::{SeatKind, SeatSetup, VehicleKind, VehicleSpec};
+        use core::weapon::{HealthType, WeaponClass};
+        use glam::{Quat, Vec3};
+
+        let mut sim = Sim::empty(42);
+        sim.add_weapon_class(WeaponClass::bf1_rifle());
+        let weapon = GunWeapon {
+            class: 0,
+            infinite: true,
+            reserve_clips: 0,
+            fire_points: vec![Vec3::Z * 2.0],
+            fire_limits: vec![],
+            fire_pivots: vec![],
+        };
+        sim.seat_setup = vec![Some(SeatSetup {
+            radius: 1.0,
+            boardable: vec![true],
+            body_active: vec![],
+            exit_drop: 10.0,
+            ai_size: 0x20,
+            guns: vec![Some(GunSetup {
+                weapons: vec![weapon.clone(), weapon],
+                fire_point: Vec3::Z * 2.0,
+                pivot: Vec3::ZERO,
+                eye: Vec3::Y,
+                aimer: Default::default(),
+                pilot: true,
+                turn: None,
+                framed: false,
+                aimer_bind: Quat::IDENTITY,
+                weapon_aimer: None,
+                follows_owner: false,
+                gunner: None,
+            })],
+        })];
+        let vehicle = sim.spawn_vehicle(&VehicleSpec {
+            kind: VehicleKind::Flyer,
+            class: 0,
+            home_team: None,
+            neutral_when_empty: true,
+            spawn_pad: None,
+            pos: Vec3::Y * 10.0,
+            yaw: 0.0,
+            max_health: 1000.0,
+            health_type: HealthType::Vehicle,
+            seats: vec![SeatKind::Pilot],
+        });
+        sim.vehicle_mut(vehicle).unwrap().flyer.phase = FlightPhase::Flying;
+        let pilot = sim
+            .spawn(&core::unit::UnitSpec::player(0, Vec3::ZERO))
+            .unwrap();
+        assert!(sim.seat_unit(pilot, vehicle, 0));
+        (sim, pilot)
+    }
+
+    #[test]
+    fn simultaneous_shots_reach_both_hands_and_silent_motors_are_ignored() {
+        let mut sim = Sim::new(42);
+        let player = sim.players[0].unwrap();
+        let weapon_class = sim.unit(player).unwrap().weapon_class as u32;
+        sim.events = [ShotTrigger::Primary, ShotTrigger::Secondary]
+            .into_iter()
+            .map(|trigger| Event::Shot {
+                unit: player,
+                weapon_class,
+                origin: glam::Vec3::ZERO,
+                dir: glam::Vec3::NEG_Z,
+                trigger: Some(trigger),
+            })
+            .collect();
+        let mut feedback = TickFeedback::default();
+        let hands = TouchFireHands::from_mapping(&input::Mapping::default());
+        assert_eq!(
+            feedback.pulse(&sim, player, None, true, hands).unwrap().hands,
+            TouchHands::Both
+        );
+        let effect = Feedback {
+            pulse: [motor(1.0, 0), motor(0.8, 250)],
+            hands: TouchHands::Both,
+        };
+        assert_eq!(effect.touch_vibration(2.0), Some((1.0, 250_000_000)));
+        assert!(effect.touch_vibration(0.0).is_none());
     }
 }

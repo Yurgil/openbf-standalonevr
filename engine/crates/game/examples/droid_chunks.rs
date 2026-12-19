@@ -65,6 +65,7 @@ fn main() -> Result<()> {
         near: 0.1,
         far: 2000.0,
         roll: 0.0,
+        frustum_tangents: None,
     };
     std::fs::create_dir_all(&out)?;
     for t in [0, 1, 4, 10, 20, 40] {

@@ -215,7 +215,7 @@ mod tests {
             return;
         }
         let (scene, _) = game::assets::load_battle_scene(&map, "con").unwrap();
-        let setup = crate::BattleSetup {
+        let setup = super::super::BattleSetup {
             seed: 42,
             difficulty: Default::default(),
             spawn: (0.0, 0.0),

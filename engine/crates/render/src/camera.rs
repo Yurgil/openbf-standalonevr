@@ -10,7 +10,7 @@
 //! view_proj = proj * view), simplified to a
 //! yaw/pitch fly-cam — the viewer has no vehicle to follow.
 
-use glam::{Mat4, Vec3};
+use glam::{EulerRot, Mat4, Quat, Vec3};
 
 #[derive(Debug, Clone, Copy)]
 pub struct Camera {
@@ -28,6 +28,7 @@ pub struct Camera {
     pub fov_y: f32,
     pub near: f32,
     pub far: f32,
+    pub frustum_tangents: Option<[f32; 4]>,
 }
 
 impl Default for Camera {
@@ -40,6 +41,7 @@ impl Default for Camera {
             fov_y: 70f32.to_radians(),
             near: 0.1,
             far: 2000.0,
+            frustum_tangents: None,
         }
     }
 }
@@ -90,9 +92,39 @@ impl Camera {
         )
     }
 
+    pub fn orientation(&self) -> Quat {
+        Quat::from_euler(EulerRot::YXZ, self.yaw, self.pitch, -self.roll)
+    }
+
+    /// The eye pose and FOV replace the center camera's pose and projection.
+    pub fn eye(&self, position: Vec3, orientation: Quat, fov: [f32; 4]) -> Self {
+        let (yaw, pitch, roll) = orientation.to_euler(EulerRot::YXZ);
+        Self {
+            position,
+            yaw,
+            pitch,
+            roll: -roll,
+            frustum_tangents: Some(fov.map(f32::tan)),
+            ..*self
+        }
+    }
+
     pub fn view_proj(&self, aspect: f32) -> Mat4 {
-        // Reverse-Z (1.0 at near, 0.0 at far) for float depth precision across large space scenes.
-        Mat4::perspective_rh(self.fov_y, aspect, self.far, self.near) * self.view()
+        let projection = match self.frustum_tangents {
+            Some([left, right, up, down]) => {
+                let width = right - left;
+                let height = up - down;
+                let depth = self.near / (self.far - self.near);
+                Mat4::from_cols_array_2d(&[
+                    [2.0 / width, 0.0, 0.0, 0.0],
+                    [0.0, 2.0 / height, 0.0, 0.0],
+                    [(right + left) / width, (up + down) / height, depth, -1.0],
+                    [0.0, 0.0, depth * self.far, 0.0],
+                ])
+            }
+            None => Mat4::perspective_rh(self.fov_y, aspect, self.far, self.near),
+        };
+        projection * self.view()
     }
 }
 
@@ -106,6 +138,7 @@ mod tests {
     fn reaching_only_ever_extends_the_far_plane() {
         let cam = Camera {
             far: 2000.0,
+            frustum_tangents: None,
             ..Camera::default()
         };
         assert_eq!(cam.reaching(9000.0).far, 9000.0);

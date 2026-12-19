@@ -431,7 +431,7 @@ impl HudPass {
         size: [u32; 2],
     ) {
         self.paint_rect(
-            vertices, indices, batches, device, queue, encoder, view, size, None,
+            vertices, indices, batches, device, queue, encoder, view, size, None, None,
         );
     }
 
@@ -461,6 +461,35 @@ impl HudPass {
             view,
             [rect[2], rect[3]],
             Some(rect),
+            None,
+        );
+    }
+
+    /// Paint a shared visor texture whose reticle lives below the HUD canvas.
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint_with_reticle_tile(
+        &mut self,
+        vertices: &[HudVertex],
+        indices: &[u32],
+        batches: &[HudBatch],
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        view: &wgpu::TextureView,
+        size: [u32; 2],
+        reticle_batch_start: Option<usize>,
+    ) {
+        self.paint_rect(
+            vertices,
+            indices,
+            batches,
+            device,
+            queue,
+            encoder,
+            view,
+            size,
+            None,
+            reticle_batch_start,
         );
     }
 
@@ -476,16 +505,20 @@ impl HudPass {
         view: &wgpu::TextureView,
         size: [u32; 2],
         rect: Option<[u32; 4]>,
+        reticle_batch_start: Option<usize>,
     ) {
         if batches.is_empty() || vertices.is_empty() || size[0] == 0 || size[1] == 0 {
             return;
         }
+        let t = view.texture();
+        let target = [t.width(), t.height()];
+        let coords = if rect.is_some() { size } else { target };
         queue.write_buffer(
             &self.screen_buf,
             0,
             bytemuck::cast_slice(&[
-                size[0] as f32,
-                size[1] as f32,
+                coords[0] as f32,
+                coords[1] as f32,
                 if self.display.is_some() { 0.0 } else { 1.0 },
                 0.0,
             ]),
@@ -518,14 +551,6 @@ impl HudPass {
             bytemuck::cast_slice(indices),
             wgpu::BufferUsages::INDEX,
         );
-        // The depth attachment matches the colour target, which is the whole window for a rect.
-        let target = match rect {
-            Some(_) => {
-                let t = view.texture();
-                [t.width(), t.height()]
-            }
-            None => size,
-        };
         if !matches!(&self.depth, Some((_, s)) if *s == target) {
             self.depth = Some((
                 crate::device::create_depth_texture(device, target[0], target[1]),
@@ -569,12 +594,21 @@ impl HudPass {
         if let Some([x, y, w, h]) = rect {
             pass.set_viewport(x as f32, y as f32, w as f32, h as f32, 0.0, 1.0);
             pass.set_scissor_rect(x, y, w, h);
+        } else {
+            pass.set_scissor_rect(0, 0, size[0], size[1]);
         }
         pass.set_bind_group(0, &self.screen_bg, &[]);
         pass.set_vertex_buffer(0, vbuf.slice(..));
         pass.set_index_buffer(ibuf.slice(..), wgpu::IndexFormat::Uint32);
         let total = indices.len() as u32;
-        for b in batches {
+        for (i, b) in batches.iter().enumerate() {
+            if Some(i) == reticle_batch_start {
+                let side = (target[1] - size[1]).min(target[0]);
+                if side == 0 {
+                    break;
+                }
+                pass.set_scissor_rect(0, size[1], side, side);
+            }
             let end = b.first.saturating_add(b.count);
             if b.count == 0 || end > total {
                 continue;

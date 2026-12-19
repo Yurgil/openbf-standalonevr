@@ -1,7 +1,8 @@
 //! Preserve controller gestures between fixed simulation ticks.
 
-use super::actions::{Input, Pose};
-use super::rig::{self, World};
+use super::actions::Input;
+use super::rig;
+use crate::tracking::{Pose, World};
 use core::sim::{buttons, TrackedHand, TrackedThrow};
 use core::unit::UnitHandle;
 use extensions::runtime::SimView;

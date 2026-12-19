@@ -374,6 +374,7 @@ mod tests {
             fov_y: 1.0,
             near: 0.1,
             far: 100.0,
+            frustum_tangents: None,
         };
         let half = |v: &[GrassVertex], x: f32| {
             v.iter()

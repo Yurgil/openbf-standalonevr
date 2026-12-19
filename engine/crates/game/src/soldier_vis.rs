@@ -115,6 +115,9 @@ pub struct SoldierAsset {
     pub groups: Vec<Option<String>>,
     /// Optional live cloth companion; older GLBs retain their skinned fallback.
     pub cloths: Vec<crate::cloth::Definition>,
+    /// First-person parts reuse the world vertices and omit head triangles.
+    tracked_parts: Option<Vec<Option<SkinnedMeshHandle>>>,
+    tracked_rig: Option<tracked_body::TrackedRig>,
 }
 
 /// The model group of each part, by its texture: the groups file lists
@@ -897,6 +900,8 @@ mod grenade;
 pub mod lod;
 use grenade::drawn;
 mod runtime;
+mod tracked_body;
+pub use tracked_body::{SupportGrip, TrackedBodyDraws};
 mod water;
 pub use water::WaterFeet;
 mod saber;

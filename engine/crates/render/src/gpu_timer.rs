@@ -63,6 +63,7 @@ struct Slot {
     starts: bool,
     /// This view ends its present, and whether every view of it was timed.
     ends: Option<bool>,
+    eye: Option<usize>,
 }
 
 pub(crate) struct GpuTimer {
@@ -81,6 +82,8 @@ pub(crate) struct GpuTimer {
     begun_all_timed: bool,
     /// Whether this frame's view starts its present (set at `begin`).
     starts: bool,
+    latest_eyes: [(u64, Vec<(&'static str, f64)>); 2],
+    sample_number: u64,
 }
 
 impl GpuTimer {
@@ -116,6 +119,7 @@ impl GpuTimer {
                 state: Arc::new(AtomicU8::new(IDLE)),
                 starts: false,
                 ends: None,
+                eye: None,
             })
             .collect();
         Some(Self {
@@ -129,6 +133,8 @@ impl GpuTimer {
             sums: PresentSums::default(),
             begun_all_timed: true,
             starts: true,
+            latest_eyes: Default::default(),
+            sample_number: 0,
         })
     }
 
@@ -193,8 +199,9 @@ impl GpuTimer {
     }
 
     /// Map this view's slot (after submit). `ends`: the view ends its present.
-    pub(crate) fn submitted(&mut self, ends: bool) {
+    pub(crate) fn submitted(&mut self, ends: bool, eye: Option<usize>) {
         let Some(i) = self.pending.take() else { return };
+        self.ring[i].eye = eye;
         self.ring[i].starts = self.starts;
         self.ring[i].ends = ends.then_some(self.begun_all_timed);
         let state = self.ring[i].state.clone();
@@ -231,7 +238,25 @@ impl GpuTimer {
             }
         }
         let (starts, ends) = (slot.starts, slot.ends);
+        if let Some(eye) = slot.eye {
+            self.sample_number += 1;
+            self.latest_eyes[eye] = (self.sample_number, out.clone());
+        }
         self.sums.read_view(starts, ends, out);
+    }
+
+    pub(crate) fn eye_samples(&self) -> Option<[crate::GpuEyeSample<'_>; 2]> {
+        if self.latest_eyes.iter().any(|(n, _)| *n == 0) {
+            return None;
+        }
+        Some(
+            self.latest_eyes
+                .each_ref()
+                .map(|(number, sections)| crate::GpuEyeSample {
+                    number: *number,
+                    sections,
+                }),
+        )
     }
 
     /// The newest timed present: (section, GPU ms), in drawing order, its

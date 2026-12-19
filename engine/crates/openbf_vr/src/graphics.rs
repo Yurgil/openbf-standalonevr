@@ -1,16 +1,60 @@
 //! Share the OpenXR-selected Vulkan device and queue with wgpu.
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{bail, Context, Result};
 use ash::{vk, vk::Handle};
 use openxr as xr;
 use std::sync::{Arc, Mutex};
 use wgpu::hal::vulkan as hal;
 
+/// Both the desktop mirror and the Android compositor present opaque stereo.
+/// The platform chooses its loader, application info and extensions.
+pub fn headset(
+    entry: &xr::Entry,
+    platform: &impl xr::PlatformInfo,
+    app_info: &xr::ApplicationInfo<'_>,
+    extensions: &xr::ExtensionSet,
+) -> Result<(xr::Instance, xr::SystemId)> {
+    let instance = entry.create_instance(app_info, extensions, &[], platform)?;
+    let system = instance
+        .system(xr::FormFactor::HEAD_MOUNTED_DISPLAY)
+        .context("find an OpenXR headset; start the runtime and connect the headset")?;
+    if !instance
+        .enumerate_environment_blend_modes(system, xr::ViewConfigurationType::PRIMARY_STEREO)?
+        .contains(&xr::EnvironmentBlendMode::OPAQUE)
+    {
+        bail!("the OpenXR headset does not offer opaque stereo presentation");
+    }
+    Ok((instance, system))
+}
+
+struct Gpu {
+    adapter: wgpu::Adapter,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+}
+
+#[cfg(not(target_os = "android"))]
 pub(super) fn window_renderer(
     xr: &xr::Instance,
     system: xr::SystemId,
     window: Arc<winit::window::Window>,
 ) -> Result<render::Renderer> {
+    let (gpu, mirror) = open_device(xr, system, Some(window.clone()), 0)?;
+    Ok(render::Renderer::new_windowed_with_device(
+        window,
+        mirror.context("missing desktop mirror")?,
+        gpu.adapter,
+        gpu.device,
+        gpu.queue,
+    )?)
+}
+
+fn open_device(
+    xr: &xr::Instance,
+    system: xr::SystemId,
+    mirror: Option<Arc<winit::window::Window>>,
+    android_sdk: u32,
+) -> Result<(Gpu, Option<wgpu::Surface<'static>>)> {
     let requirements = xr.graphics_requirements::<xr::Vulkan>(system)?;
     // Match wgpu-hal 27's supported Vulkan instance API and intersect it with
     // the loader and runtime versions. OpenXR versions use a different encoding.
@@ -53,7 +97,7 @@ pub(super) fn window_renderer(
             entry,
             raw_instance,
             api,
-            0,
+            android_sdk,
             None,
             extensions,
             flags,
@@ -69,15 +113,21 @@ pub(super) fn window_renderer(
         .expose_adapter(vk::PhysicalDevice::from_raw(physical as u64))
         .context("the OpenXR GPU does not support wgpu")?;
     let instance = unsafe { wgpu::Instance::from_hal::<hal::Api>(instance) };
-    let surface = instance
-        .create_surface(window.clone())
+    let surface = mirror
+        .map(|window| instance.create_surface(window))
+        .transpose()
         .context("create the VR mirror surface")?;
     let adapter = unsafe { instance.create_adapter_from_hal(exposed) };
-    if !adapter.is_surface_supported(&surface) {
+    if surface
+        .as_ref()
+        .is_some_and(|s| !adapter.is_surface_supported(s))
+    {
         bail!("the OpenXR GPU cannot present to the desktop mirror");
     }
     let desc = wgpu::DeviceDescriptor {
         label: Some("openbf OpenXR device"),
+        #[cfg(target_os = "android")]
+        required_features: render::Renderer::xr_device_features(&adapter),
         memory_hints: wgpu::MemoryHints::Performance,
         ..Default::default()
     };
@@ -85,24 +135,26 @@ pub(super) fn window_renderer(
     let raw_instance = gpu.shared_instance().raw_instance();
     let physical = gpu.raw_physical_device();
     let families = unsafe { raw_instance.get_physical_device_queue_family_properties(physical) };
-    let surface_hal =
-        unsafe { surface.as_hal::<hal::Api>() }.context("expected a Vulkan surface")?;
-    let wsi = ash::khr::surface::Instance::new(gpu.shared_instance().entry(), raw_instance);
-    let family = families
-        .iter()
-        .enumerate()
-        .filter(|(_, p)| p.queue_count != 0 && p.queue_flags.contains(vk::QueueFlags::GRAPHICS))
-        .find_map(|(i, _)| {
-            let i = i as u32;
+    let family = if let Some(surface) = &surface {
+        let surface_hal =
+            unsafe { surface.as_hal::<hal::Api>() }.context("expected a Vulkan surface")?;
+        let wsi = ash::khr::surface::Instance::new(gpu.shared_instance().entry(), raw_instance);
+        queue_family(&families, vk::QueueFlags::GRAPHICS, |i| {
             // The surface and physical device belong to the same instance.
             unsafe {
                 wsi.get_physical_device_surface_support(physical, i, surface_hal.raw_handle())
             }
             .unwrap_or(false)
-            .then_some(i)
         })
-        .context("the OpenXR GPU has no graphics queue for the desktop mirror")?;
-    drop(surface_hal);
+        .context("the OpenXR GPU has no graphics queue for the desktop mirror")?
+    } else {
+        queue_family(
+            &families,
+            vk::QueueFlags::GRAPHICS | vk::QueueFlags::COMPUTE,
+            |_| true,
+        )
+        .context("the OpenXR GPU has no graphics and compute queue")?
+    };
     let extensions = gpu.required_device_extensions(desc.required_features);
     let names: Vec<_> = extensions.iter().map(|name| name.as_ptr()).collect();
     let mut features = gpu.physical_device_features(&extensions, desc.required_features);
@@ -145,9 +197,27 @@ pub(super) fn window_renderer(
     }?;
     drop(gpu);
     let (device, queue) = unsafe { adapter.create_device_from_hal(open_device, &desc) }?;
-    Ok(render::Renderer::new_windowed_with_device(
-        window, surface, adapter, device, queue,
-    )?)
+    Ok((
+        Gpu {
+            adapter,
+            device,
+            queue,
+        },
+        surface,
+    ))
+}
+
+fn queue_family(
+    families: &[vk::QueueFamilyProperties],
+    required: vk::QueueFlags,
+    supports: impl Fn(u32) -> bool,
+) -> Option<u32> {
+    families
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.queue_count != 0 && p.queue_flags.contains(required))
+        .map(|(i, _)| i as u32)
+        .find(|&i| supports(i))
 }
 
 pub(super) fn create_session(
@@ -160,9 +230,10 @@ pub(super) fn create_session(
     xr::FrameStream<xr::Vulkan>,
 )> {
     let gpu = unsafe { device.as_hal::<hal::Api>() }.context("expected a Vulkan device")?;
-    // The application keeps this device alive until all XR resources are gone.
+    // A deferred wgpu image release can keep its swapchain (and session)
+    // alive. Pin the Vulkan device through the final xrDestroySession.
     Ok(unsafe {
-        xr.create_session::<xr::Vulkan>(
+        xr.create_session_with_guard::<xr::Vulkan>(
             system,
             &xr::vulkan::SessionCreateInfo {
                 instance: gpu.shared_instance().raw_instance().handle().as_raw() as _,
@@ -171,6 +242,7 @@ pub(super) fn create_session(
                 queue_family_index: gpu.queue_family_index(),
                 queue_index: gpu.queue_index(),
             },
+            Box::new(device.clone()),
         )
     }?)
 }
@@ -199,12 +271,100 @@ impl Format {
 
 type Swapchain = xr::Swapchain<xr::Vulkan>;
 
+#[cfg(not(target_os = "android"))]
 pub(super) struct Surface {
     pub images: Vec<wgpu::TextureView>,
     pub chain: Arc<Mutex<Swapchain>>,
     pub size: [u32; 2],
 }
 
+/// Import runtime-owned images without giving wgpu ownership of VkImage.
+/// The Android atlas also receives a copy of the flat menu texture.
+fn swapchain_images(
+    session: &xr::Session<xr::Vulkan>,
+    device: &wgpu::Device,
+    size: [u32; 2],
+    format: Format,
+    copy_dst: bool,
+) -> Result<(Arc<Mutex<Swapchain>>, Vec<wgpu::Texture>)> {
+    let mut xr_usage = xr::SwapchainUsageFlags::COLOR_ATTACHMENT;
+    let mut usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
+    let mut hal_usage = wgpu::TextureUses::COLOR_TARGET;
+    if copy_dst {
+        xr_usage |= xr::SwapchainUsageFlags::TRANSFER_DST;
+        usage |= wgpu::TextureUsages::COPY_DST;
+        hal_usage |= wgpu::TextureUses::COPY_DST;
+    }
+    let [width, height] = size;
+    let limit = device.limits().max_texture_dimension_2d;
+    if width == 0 || height == 0 || width > limit || height > limit {
+        bail!("OpenXR target {width}x{height} exceeds device limits");
+    }
+    let chain = session.create_swapchain(&xr::SwapchainCreateInfo {
+        create_flags: xr::SwapchainCreateFlags::EMPTY,
+        usage_flags: xr_usage,
+        format: format.1.as_raw() as u32,
+        sample_count: 1,
+        width,
+        height,
+        face_count: 1,
+        array_size: 1,
+        mip_count: 1,
+    })?;
+    let handles = chain.enumerate_images()?;
+    if handles.is_empty() {
+        bail!("OpenXR swapchain has no color images");
+    }
+    let chain = Arc::new(Mutex::new(chain));
+    let desc = wgpu::TextureDescriptor {
+        label: Some("OpenXR color image"),
+        size: wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: format.0,
+        usage,
+        view_formats: &[],
+    };
+    let gpu = unsafe { device.as_hal::<hal::Api>() }.context("expected a Vulkan device")?;
+    let imported = handles
+        .into_iter()
+        .map(|image| {
+            let keep_alive = chain.clone();
+            // These render targets are owned by OpenXR, on this device. Keep
+            // the swapchain alive until wgpu's last deferred image use is gone.
+            unsafe {
+                gpu.texture_from_raw(
+                    vk::Image::from_raw(image),
+                    &wgpu::hal::TextureDescriptor {
+                        label: desc.label,
+                        size: desc.size,
+                        mip_level_count: 1,
+                        sample_count: 1,
+                        dimension: desc.dimension,
+                        format: desc.format,
+                        usage: hal_usage,
+                        memory_flags: wgpu::hal::MemoryFlags::empty(),
+                        view_formats: Vec::new(),
+                    },
+                    Some(Box::new(move || drop(keep_alive))),
+                )
+            }
+        })
+        .collect::<Vec<_>>();
+    drop(gpu);
+    let images = imported
+        .into_iter()
+        .map(|texture| unsafe { device.create_texture_from_hal::<hal::Api>(texture, &desc) })
+        .collect();
+    Ok((chain, images))
+}
+
+#[cfg(not(target_os = "android"))]
 impl Surface {
     pub fn new(
         session: &xr::Session<xr::Vulkan>,
@@ -212,76 +372,10 @@ impl Surface {
         size: [u32; 2],
         format: Format,
     ) -> Result<Self> {
-        let [width, height] = size;
-        let limit = device.limits().max_texture_dimension_2d;
-        if width == 0 || height == 0 || width > limit || height > limit {
-            bail!("OpenXR target {width}x{height} exceeds device limits");
-        }
-        let chain = session.create_swapchain(&xr::SwapchainCreateInfo {
-            create_flags: xr::SwapchainCreateFlags::EMPTY,
-            usage_flags: xr::SwapchainUsageFlags::COLOR_ATTACHMENT,
-            format: format.1.as_raw() as u32,
-            sample_count: 1,
-            width,
-            height,
-            face_count: 1,
-            array_size: 1,
-            mip_count: 1,
-        })?;
-        let handles = chain.enumerate_images()?;
-        if handles.is_empty() {
-            bail!("OpenXR swapchain has no color images");
-        }
-        let chain = Arc::new(Mutex::new(chain));
-        let desc = wgpu::TextureDescriptor {
-            label: Some("OpenXR color image"),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: format.0,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-        };
-        let gpu = unsafe { device.as_hal::<hal::Api>() }.context("expected a Vulkan device")?;
-        let imported = handles
+        let (chain, textures) = swapchain_images(session, device, size, format, false)?;
+        let images = textures
             .into_iter()
-            .map(|image| {
-                let keep_alive = chain.clone();
-                // These render targets are owned by OpenXR, on this device. Keep
-                // the swapchain alive until wgpu's last deferred image use is gone.
-                unsafe {
-                    gpu.texture_from_raw(
-                        vk::Image::from_raw(image),
-                        &wgpu::hal::TextureDescriptor {
-                            label: desc.label,
-                            size: desc.size,
-                            mip_level_count: 1,
-                            sample_count: 1,
-                            dimension: desc.dimension,
-                            format: desc.format,
-                            usage: wgpu::TextureUses::COLOR_TARGET,
-                            memory_flags: wgpu::hal::MemoryFlags::empty(),
-                            view_formats: Vec::new(),
-                        },
-                        Some(Box::new(move || drop(keep_alive))),
-                    )
-                }
-            })
-            .collect::<Vec<_>>();
-        drop(gpu);
-        let images = imported
-            .into_iter()
-            .map(|texture| {
-                // The first pass clears all pixels after the OpenXR wait. Every
-                // use leaves the image in COLOR_ATTACHMENT_OPTIMAL for release.
-                unsafe { device.create_texture_from_hal::<hal::Api>(texture, &desc) }
-                    .create_view(&Default::default())
-            })
+            .map(|texture| texture.create_view(&Default::default()))
             .collect();
         Ok(Self {
             images,
@@ -297,7 +391,7 @@ impl Surface {
         let view = self
             .images
             .get(index)
-            .ok_or_else(|| anyhow!("invalid OpenXR image index"));
+            .ok_or_else(|| anyhow::anyhow!("invalid OpenXR image index"));
         if let Ok(view) = &view {
             paint(view);
         }
@@ -316,6 +410,7 @@ impl Surface {
     }
 }
 
+#[cfg(not(target_os = "android"))]
 pub(super) fn clear(encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView) {
     encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("clear OpenXR color image"),
@@ -330,4 +425,30 @@ pub(super) fn clear(encoder: &mut wgpu::CommandEncoder, view: &wgpu::TextureView
         })],
         ..Default::default()
     });
+}
+
+#[cfg(target_os = "android")]
+mod atlas;
+#[cfg(target_os = "android")]
+pub use atlas::Atlas;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn atlas_needs_compute_while_a_mirror_needs_presentation() {
+        let graphics = vk::QueueFlags::GRAPHICS;
+        let both = graphics | vk::QueueFlags::COMPUTE;
+        let family = |queue_count, queue_flags| vk::QueueFamilyProperties {
+            queue_count,
+            queue_flags,
+            ..Default::default()
+        };
+        let families = [family(0, both), family(1, graphics), family(1, both)];
+        assert_eq!(queue_family(&families, both, |_| true), Some(2));
+        assert_eq!(queue_family(&families, graphics, |i| i == 1), Some(1));
+        assert_eq!(queue_family(&families, graphics, |_| false), None);
+        assert_eq!(queue_family(&families[..2], both, |_| true), None);
+    }
 }

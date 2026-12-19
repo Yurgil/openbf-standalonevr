@@ -30,6 +30,11 @@ fn yes() -> bool {
     true
 }
 
+fn default_hard_shadows() -> bool {
+    // Keep the existing Quest shadow path until directional shadows are profiled there.
+    !cfg!(target_os = "android")
+}
+
 fn one() -> f32 {
     1.0
 }
@@ -216,7 +221,7 @@ pub struct Settings {
     #[serde(default)]
     pub terrain_lod: bool,
     /// Hard directional shadows from nearby soldiers, vehicles and scenery.
-    #[serde(default = "yes")]
+    #[serde(default = "default_hard_shadows")]
     pub hard_shadows: bool,
     #[serde(default)]
     pub scene_softness: bool,
@@ -232,6 +237,11 @@ pub struct Settings {
     /// The fullscreen kind the fullscreen key returns to from a window.
     #[serde(default = "borderless", with = "window_mode")]
     pub last_fullscreen: ui::menu::WindowMode,
+    /// The Quest battle view. Older profiles open in the flat mode.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quest_stereo: bool,
+    #[serde(default, skip_serializing_if = "ui::hud_layout::Layout::is_empty")]
+    pub vr_hud_layout: ui::hud_layout::Layout,
     #[serde(default, deserialize_with = "keyboard_bindings")]
     pub keyboard_bindings: crate::kbm::Bindings,
     #[serde(default, deserialize_with = "controller_bindings")]
@@ -338,8 +348,10 @@ impl Settings {
         self.fps_counter = defaults.fps_counter;
         self.network_meter = defaults.network_meter;
         self.auto_quality = defaults.auto_quality;
+        self.quest_stereo = defaults.quest_stereo;
         self.colour_style = defaults.colour_style;
         self.set_graphics_tier(defaults.graphics_tier);
+        self.hard_shadows = defaults.hard_shadows;
     }
 
     /// Choose a tier: its overrides (Hard shadows, Scene softness, Distant
@@ -378,7 +390,7 @@ impl Default for Settings {
             graphics_tier: Default::default(),
             colour_style: None,
             terrain_lod: false,
-            hard_shadows: true,
+            hard_shadows: default_hard_shadows(),
             scene_softness: false,
             auto_quality: true,
             viewpoint: crate::viewpoint::Viewpoint::default(),
@@ -386,6 +398,8 @@ impl Default for Settings {
             // play fullscreen; the fullscreen key leaves it maximized.
             window_mode: ui::menu::WindowMode::Borderless,
             last_fullscreen: ui::menu::WindowMode::Borderless,
+            quest_stereo: false,
+            vr_hud_layout: Default::default(),
             keyboard_bindings: crate::kbm::Bindings::default(),
             controller_bindings: input::Mapping::default(),
             keyboard_layouts: Default::default(),
@@ -434,6 +448,7 @@ pub struct BattleStats {
 /// else `openbf_data/` beside the running game file, on every OS
 /// (`extensions::profile::resolve_game_data_dir`). The first call also moves
 /// what older builds wrote to `openbf_data/game/openbf_data/` into it.
+#[cfg(not(target_os = "android"))]
 pub fn data_dir() -> PathBuf {
     let exe = std::env::current_exe().ok();
     let env = std::env::var_os(extensions::profile::DATA_DIR_ENV);
@@ -453,6 +468,18 @@ pub fn data_dir() -> PathBuf {
         }
     });
     dir
+}
+
+#[cfg(target_os = "android")]
+pub(crate) static ANDROID_DATA_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Android stores profiles and playtest snapshots in private app storage.
+#[cfg(target_os = "android")]
+pub fn data_dir() -> PathBuf {
+    ANDROID_DATA_DIR
+        .get()
+        .expect("Android storage initialized before the game")
+        .clone()
 }
 
 /// One Rise of the Empire save: the PS2 card's campaign file
@@ -759,6 +786,18 @@ pub fn clamp_pad_look(v: f32) -> f32 {
 mod tests {
     use super::*;
 
+    #[test]
+    fn vr_hud_layout_round_trips_and_old_profiles_use_defaults() {
+        let old = ron::to_string(&Profile::default()).unwrap();
+        assert!(!old.contains("vr_hud_layout"));
+        assert!(ron::from_str::<Profile>(&old).unwrap().settings.vr_hud_layout.is_empty());
+        let mut profile = Profile::default();
+        profile.settings.vr_hud_layout.insert("map".into(), [-0.2, 0.12, 0.8]);
+        let saved = ron::to_string(&profile).unwrap();
+        let restored: Profile = ron::from_str(&saved).unwrap();
+        assert_eq!(restored.settings.vr_hud_layout, profile.settings.vr_hud_layout);
+    }
+
     /// A2: a profile with no catalog slot (the shell's default before a
     /// profile is picked, where F11 on the title screen used to save) writes
     /// no single-file `profile.ron` beside the game, and leaves one that is
@@ -896,7 +935,8 @@ mod tests {
         let old: Settings = ron::from_str("(assist_intensity: 0.7)").unwrap();
         assert!(!old.terrain_lod && !old.scene_softness);
         assert!(!Settings::default().terrain_lod && !Settings::default().scene_softness);
-        assert!(old.hard_shadows && Settings::default().hard_shadows);
+        assert_eq!(old.hard_shadows, default_hard_shadows());
+        assert_eq!(Settings::default().hard_shadows, default_hard_shadows());
         for terrain_lod in [false, true] {
             for scene_softness in [false, true] {
                 let settings = Settings {
@@ -912,13 +952,13 @@ mod tests {
             }
         }
         let mut settings = Settings {
-            hard_shadows: false,
+            hard_shadows: !default_hard_shadows(),
             ..Default::default()
         };
         let back: Settings = ron::from_str(&ron::to_string(&settings).unwrap()).unwrap();
-        assert!(!back.hard_shadows);
+        assert_eq!(back.hard_shadows, settings.hard_shadows);
         settings.reset_graphics();
-        assert!(settings.hard_shadows);
+        assert_eq!(settings.hard_shadows, default_hard_shadows());
     }
 
     /// Issue #198: the tier saves by name, choosing one sets its overrides,

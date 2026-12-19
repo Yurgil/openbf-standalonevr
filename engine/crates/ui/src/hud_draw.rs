@@ -156,6 +156,8 @@ pub struct HudFrame {
     pub verts: Vec<HudVertex>,
     pub indices: Vec<u32>,
     pub batches: Vec<HudBatch>,
+    /// The first batch in the stereo reticle tile below the HUD.
+    pub reticle_batch_start: Option<usize>,
     /// Per drawn element: its index in [`Hud::elems`] and its window box
     /// `[x0, y0, x1, y1]` (shadows left out).
     pub boxes: Vec<(usize, [f32; 4])>,
@@ -168,16 +170,54 @@ pub struct HudFrame {
     /// The hit-direction chevrons as drawn (`crate::hud_ambush`): the edge,
     /// the sheet's window box and its alpha.
     pub ambush: Vec<(crate::hud_ambush::Edge, [f32; 4], f32)>,
+    layout_widgets: u16,
     meshes: u32,
 }
 
 impl HudFrame {
+    pub fn has_widget(&self, element: crate::hud_layout::Element) -> bool {
+        self.layout_widgets & (1 << element as u8) != 0
+    }
+
+    fn place_widget(
+        &mut self,
+        first: usize,
+        box_start: usize,
+        canvas: [f32; 2],
+        layout: &crate::hud_layout::Layout,
+        element: crate::hud_layout::Element,
+    ) {
+        let vertices = &mut self.verts[first..];
+        if vertices.is_empty() {
+            return;
+        }
+        self.layout_widgets |= 1 << element as u8;
+        let [x0, y0, x1, y1] = vertex_bounds(vertices.iter());
+        let center = [(x0 + x1) * 0.5, (y0 + y1) * 0.5];
+        let half = [(x1 - x0) * 0.5, (y1 - y0) * 0.5];
+        let (at, scale) = crate::hud_layout::placement(layout, element, canvas, center, half);
+        if scale == 1.0 && at == center {
+            return;
+        }
+        let transform = |value: f32, axis: usize| (value - center[axis]) * scale + at[axis];
+        for v in vertices {
+            v.pos[0] = transform(v.pos[0], 0);
+            v.pos[1] = transform(v.pos[1], 1);
+        }
+        for (_, bounds) in &mut self.boxes[box_start..] {
+            for (i, value) in bounds.iter_mut().enumerate() {
+                *value = transform(*value, i % 2);
+            }
+        }
+    }
+
     pub(crate) fn batch(&mut self, texture: &str, additive: bool, depth: bool, first: u32) {
         let count = self.indices.len() as u32 - first;
         if count == 0 {
             return;
         }
-        if let Some(b) = self.batches.last_mut() {
+        let starts_reticle = self.reticle_batch_start == Some(self.batches.len());
+        if let Some(b) = self.batches.last_mut().filter(|_| !starts_reticle) {
             if !depth
                 && !b.depth
                 && b.additive == additive
@@ -227,10 +267,13 @@ pub fn frame_scale(size: [f32; 2]) -> [f32; 2] {
 /// origin sits at frame fraction `fx` is drawn — nothing for the left third,
 /// the whole extra width for the right third, half of it between.
 pub fn anchor_shift(fx: f32, size: [f32; 2]) -> f32 {
-    let extra = size[0] - 4.0 / 3.0 * size[1];
-    if fx < 1.0 / 3.0 {
+    anchor_offset(fx, size[0] - 4.0 / 3.0 * size[1])
+}
+
+fn anchor_offset(fraction: f32, extra: f32) -> f32 {
+    if fraction < 1.0 / 3.0 {
         0.0
-    } else if fx > 2.0 / 3.0 {
+    } else if fraction > 2.0 / 3.0 {
         extra
     } else {
         extra * 0.5
@@ -861,10 +904,10 @@ impl<'a> Ctx<'a> {
         );
     }
 
-    fn hint_markers(&mut self, f: &Frame) {
+    fn hint_markers(&mut self, f: &Frame, markers: &[crate::hud_tree::HintMarker]) {
         let scale = f.scale();
         let hud = self.hud;
-        for marker in &hud.hint_markers {
+        for marker in markers {
             let styles = if marker.carrier {
                 &hud.carrier_styles
             } else if marker.objective {
@@ -936,9 +979,8 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    fn flag_timers(&mut self, f: &Frame) {
-        let hud = self.hud;
-        if hud.flag_timers.is_empty() {
+    fn flag_timers(&mut self, f: &Frame, timers: &[crate::hud_tree::FlagTimer]) {
+        if timers.is_empty() {
             return;
         }
         let Some(font) = self.face(crate::typography::Face::Tiny) else {
@@ -950,7 +992,7 @@ impl<'a> Ctx<'a> {
             origin: [0.0, 0.0],
             scale: [1.0, 1.0],
         };
-        for t in &hud.flag_timers {
+        for t in timers {
             let text = t.seconds.to_string();
             let [x, y] = f.project([t.ndc[0] * 0.5 + 0.5, t.ndc[1] * 0.5 + 0.5]);
             self.run(
@@ -972,10 +1014,10 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    fn lock_marker(&mut self, f: &Frame) {
+    fn lock_marker(&mut self, f: &Frame, marker: Option<crate::hud_tree::LockMarker>) {
         let scale = f.scale();
         let hud = self.hud;
-        let Some(marker) = hud.lock_marker else {
+        let Some(marker) = marker else {
             return;
         };
         let slot = usize::from(!marker.on_screen) * 2 + usize::from(!marker.visible);
@@ -1546,6 +1588,48 @@ impl<'a> Ctx<'a> {
         }
     }
 
+    fn compact_messages(&mut self, i: usize, e: &Elem, size: [f32; 2]) {
+        let (Some(ml), Some(font)) = (e.lines.as_deref(), self.art.fonts.get(&e.font)) else {
+            return;
+        };
+        let alpha = self.hud.alpha(i);
+        // [ours, measure: readability and occlusion in the Quest view.]
+        let [w, h] = size;
+        let x = 0.10 * w;
+        let y = 0.22 * h;
+        let scale = 0.019 * h / f32::from(font.line_height.max(1));
+        let screen = Screen {
+            origin: [0.0; 2],
+            scale: [1.0; 2],
+        };
+        let tint = self.hud.tint(i);
+        self.clip = Some([x, y, x + 0.28 * w, y + 0.055 * h]);
+        let lines = ml.shown.iter().filter(|line| line.fader.alpha() > 0.0);
+        let skip = lines.clone().count().saturating_sub(2);
+        for (row, line) in lines.skip(skip).enumerate() {
+            self.token_run(
+                i,
+                &Mat4::IDENTITY,
+                &screen,
+                font,
+                &Run {
+                    text: &line.text,
+                    at: (x, y + row as f32 * 0.026 * h),
+                    h_align: HAlign::Left,
+                    scale: [scale; 2],
+                    color: color(
+                        [0, 1, 2].map(|c| line.color[c] * tint[c]),
+                        alpha * line.fader.alpha(),
+                    ),
+                    additive: e.additive,
+                    shadow: ml.shadow,
+                    tracking: 0.0,
+                },
+            );
+        }
+        self.clip = None;
+    }
+
     fn model(&mut self, i: usize, e: &Elem, parent: &Mat4, s: &Screen, alpha: f32) {
         let Some(name) = e.mesh.as_deref() else {
             return;
@@ -1773,7 +1857,7 @@ pub fn draw(hud: &Hud, art: &HudArt, size: [f32; 2]) -> HudFrame {
 /// [`draw`] for the screen `f`: a split cell's ([`Frame::cell`]) or the
 /// single window's ([`Frame::window`], the same as [`draw`]).
 pub fn draw_in(hud: &Hud, art: &HudArt, f: &Frame) -> HudFrame {
-    draw_tree(hud, art, f, None)
+    draw_tree(hud, art, f, None, Viewport::Standard, None)
 }
 
 /// [`draw`] with the [`RETICLE_GROUP`] laid out apart, for a view that places
@@ -1781,7 +1865,14 @@ pub fn draw_in(hud: &Hud, art: &HudArt, f: &Frame) -> HudFrame {
 /// window). The second frame is empty while no tree is drawn.
 pub fn draw_detached(hud: &Hud, art: &HudArt, size: [f32; 2]) -> (HudFrame, HudFrame) {
     let reticle = hud.find(RETICLE_GROUP);
-    let frame = draw_tree(hud, art, &Frame::window(size), reticle);
+    let frame = draw_tree(
+        hud,
+        art,
+        &Frame::window(size),
+        reticle,
+        Viewport::Standard,
+        None,
+    );
     let tree = hud.shell.is_none()
         && hud.banner.is_none()
         && hud.stats.is_none()
@@ -1804,8 +1895,95 @@ pub fn draw_detached(hud: &Hud, art: &HudArt, size: [f32; 2]) -> (HudFrame, HudF
     (frame, ctx.out)
 }
 
-fn draw_tree(hud: &Hud, art: &HudArt, f: &Frame, skip: Option<usize>) -> HudFrame {
+#[derive(Clone, Copy)]
+pub enum Viewport {
+    Standard,
+    /// Place the native reticle in a square tile below the HUD canvas.
+    ReticleTile(u32),
+    /// Keep the HUD at the field edges and use a compact event feed.
+    Peripheral {
+        reticle_tile: Option<u32>,
+    },
+    /// Use a small projected cross and draw damage separately in each eye.
+    FirstPersonStereo {
+        reticle_tile: Option<u32>,
+    },
+}
+
+const LOCK_GROUPS: [&str; 2] = ["player1weapon1lockon", "player1weapon2lockon"];
+
+/// Draw the world-anchored symbols directly into one eye's image.
+pub fn draw_eye_markers(
+    hud: &Hud,
+    art: &HudArt,
+    size: [f32; 2],
+    hints: &[crate::hud_tree::HintMarker],
+    lock: Option<&crate::hud::HudLock>,
+    flag_timers: &[crate::hud_tree::FlagTimer],
+    damage_flash: f32,
+) -> HudFrame {
+    let mut ctx = Ctx {
+        hud,
+        art,
+        out: HudFrame::default(),
+        clip: None,
+    };
+    ctx.damage_flash(size, damage_flash);
+    // [ours, measure: apparent marker size in the Quest eye image.]
+    let mut f = Frame::window(size);
+    f.box_h = 0.6 * crate::typography::menu_height(size);
+    let scale = f.scale();
+    ctx.hint_markers(&f, hints);
+    ctx.flag_timers(&f, flag_timers);
+    ctx.lock_marker(&f, lock.map(crate::hud::HudLock::marker));
+    if let Some(lock) = lock.filter(|lock| lock.on_screen) {
+        let screen = Screen {
+            origin: [0, 1].map(|axis| (lock.ndc[axis] * 0.5 + 0.5) * size[axis]),
+            scale,
+        };
+        for (channel, name) in LOCK_GROUPS.iter().enumerate() {
+            if let Some(r) = hud.find(name).filter(|_| lock.charge[channel].is_some()) {
+                let parent = Mat4::from_translation(-hud.elems[r].pos);
+                ctx.element(r, &parent, &screen);
+            }
+        }
+    }
+    ctx.out
+}
+
+pub fn draw_viewport(hud: &Hud, art: &HudArt, size: [f32; 2], viewport: Viewport) -> HudFrame {
+    draw_viewport_layout(hud, art, size, viewport, None)
+}
+
+pub fn draw_viewport_layout(
+    hud: &Hud,
+    art: &HudArt,
+    size: [f32; 2],
+    viewport: Viewport,
+    layout: Option<&crate::hud_layout::Layout>,
+) -> HudFrame {
+    draw_tree(hud, art, &Frame::window(size), None, viewport, layout)
+}
+
+fn draw_tree(
+    hud: &Hud,
+    art: &HudArt,
+    f: &Frame,
+    skip: Option<usize>,
+    viewport: Viewport,
+    layout: Option<&crate::hud_layout::Layout>,
+) -> HudFrame {
     let size = f.size;
+    let first_person_stereo = matches!(viewport, Viewport::FirstPersonStereo { .. });
+    let peripheral = first_person_stereo || matches!(viewport, Viewport::Peripheral { .. });
+    let layout = layout.filter(|_| peripheral);
+    let reticle_tile = match viewport {
+        Viewport::ReticleTile(tile) => Some(tile),
+        Viewport::Peripheral { reticle_tile } | Viewport::FirstPersonStereo { reticle_tile } => {
+            reticle_tile
+        }
+        Viewport::Standard => None,
+    };
     let mut ctx = Ctx {
         hud,
         art,
@@ -1844,6 +2022,28 @@ fn draw_tree(hud: &Hud, art: &HudArt, f: &Frame, skip: Option<usize>) -> HudFram
         ctx.stats_page(st, f);
         return ctx.out;
     }
+    let battle_map = hud.map.as_ref().filter(|map| {
+        hud.spawn.is_none() && map.view == crate::hud_map::MapView::Battle && map.radius != 0.0
+    });
+    if let Some(map) = battle_map {
+        ctx.spawn_veil(size);
+        ctx.map_battle(map, size);
+    }
+    // Fit the 4:3 layout inside the eye canvas. Any extra space still goes
+    // between the edge groups, in either direction.
+    let inset = if peripheral {
+        [0.045 * size[0], 0.065 * size[1]]
+    } else {
+        [0.0; 2]
+    };
+    let available = [0, 1].map(|i| size[i] - 2.0 * inset[i]);
+    let box_h = if peripheral {
+        0.90 * crate::typography::menu_height(available)
+    } else {
+        size[1]
+    };
+    let scale = frame_scale([size[0], box_h]);
+    let box_w = 4.0 / 3.0 * box_h;
     // A spawn screen (card SSELB) dims the backdrop under everything; the
     // page says whether the tree still draws under it.
     let tree = match &hud.spawn {
@@ -1853,40 +2053,66 @@ fn draw_tree(hud: &Hud, art: &HudArt, f: &Frame, skip: Option<usize>) -> HudFram
         }
         None => true,
     };
-    if tree && hud.damage_flash > 0.0 {
-        ctx.fill(
-            usize::MAX,
-            &Screen {
-                origin: [0.0, 0.0],
-                scale: [1.0, 1.0],
-            },
-            [0.0, 0.0, size[0], size[1]],
-            [1.0, 0.0, 0.0, hud.damage_flash],
-        );
+    if tree && battle_map.is_none() && !first_person_stereo {
+        ctx.damage_flash(size, hud.damage_flash);
     }
     // The sniper scope (`crate::hud_scope`): under the tree, so the target
     // readout and the reticle stay over it.
-    if let Some(v) = hud.scope.as_ref().filter(|_| tree) {
+    if let Some(v) = hud.scope.as_ref().filter(|_| tree && battle_map.is_none()) {
         ctx.scope(v, f);
     }
     // The other players' names over the world, under every HUD panel; a scope covers the world,
     // so none over it (issue #194 B22).
-    if tree && hud.scope.is_none() {
+    if tree && !peripheral && battle_map.is_none() && hud.scope.is_none() {
         ctx.name_tags(f);
     }
-    let mut order: Vec<usize> = if tree { hud.roots.clone() } else { Vec::new() };
+    let mut order: Vec<usize> = if battle_map.is_some() {
+        hud.find("player1.heroSelect").into_iter().collect()
+    } else if tree {
+        hud.roots.clone()
+    } else {
+        Vec::new()
+    };
     order.retain(|r| Some(*r) != skip);
     order.reverse();
     // A stock layout draws root by root, by the roots' ZOrder; one with a
     // mod's records draws one list of every element ([`Ctx::scene`]).
-    let flat = hud.flat_z;
+    let flat = hud.flat_z && layout.is_none() && battle_map.is_none();
     if !flat {
         order.sort_by_key(|c| std::cmp::Reverse(hud.elems[*c].z_order));
     }
+    let mut reticle = None;
     let mut list = Vec::new();
     let mut space = None;
     for r in order {
         let e = &hud.elems[r];
+        let first = ctx.out.verts.len();
+        let box_start = ctx.out.boxes.len();
+        let adjustment = layout.zip(
+            layout
+                .and_then(|_| crate::hud_layout::Element::for_group(&e.name.to_ascii_lowercase())),
+        );
+        if peripheral && e.name.eq_ignore_ascii_case("player1systemMessages") {
+            ctx.compact_messages(r, e, size);
+            if let Some((layout, element)) = adjustment {
+                ctx.out
+                    .place_widget(first, box_start, size, layout, element);
+            }
+            continue;
+        }
+        if peripheral
+            && LOCK_GROUPS
+                .iter()
+                .any(|group| e.name.eq_ignore_ascii_case(group))
+        {
+            continue;
+        }
+        if (first_person_stereo || reticle_tile.is_some())
+            && e.name.eq_ignore_ascii_case("player1reticule")
+        {
+            reticle = Some(r);
+            continue;
+        }
         // The countdowns' children sit at the right edge of the 4:3 frame,
         // but their groups have a small negative X origin. Keep the whole
         // group with the minimap when widening the viewport.
@@ -1907,6 +2133,20 @@ fn draw_tree(hud: &Hud, art: &HudArt, f: &Frame, skip: Option<usize>) -> HudFram
                 },
                 Mat4::from_translation(Vec3::new(-e.pos.x, -e.pos.y, 0.0)),
             ),
+            None if peripheral => (
+                Screen {
+                    origin: [
+                        inset[0]
+                            + OVERFILL[0].0 * box_w
+                            + anchor_offset(anchor_x, available[0] - box_w),
+                        inset[1]
+                            + OVERFILL[1].0 * box_h
+                            + anchor_offset(e.pos.y / FRAME_H, available[1] - box_h),
+                    ],
+                    scale,
+                },
+                Mat4::IDENTITY,
+            ),
             None => (f.tree(anchor_x, hud.v_anchor(r)), Mat4::IDENTITY),
         };
         if flat {
@@ -1923,6 +2163,10 @@ fn draw_tree(hud: &Hud, art: &HudArt, f: &Frame, skip: Option<usize>) -> HudFram
             {
                 ctx.space_status(status, e, r, &screen);
             }
+            if let Some((layout, element)) = adjustment {
+                ctx.out
+                    .place_widget(first, box_start, size, layout, element);
+            }
         }
     }
     if flat {
@@ -1931,10 +2175,13 @@ fn draw_tree(hud: &Hud, art: &HudArt, f: &Frame, skip: Option<usize>) -> HudFram
             ctx.space_status(status, &hud.elems[r], r, &screen);
         }
     }
-    if tree {
-        ctx.hint_markers(f);
-        ctx.flag_timers(f);
-        ctx.lock_marker(f);
+    if battle_map.is_some() {
+        return ctx.out;
+    }
+    if tree && !peripheral {
+        ctx.hint_markers(f, &hud.hint_markers);
+        ctx.flag_timers(f, &hud.flag_timers);
+        ctx.lock_marker(f, hud.lock_marker);
     }
     // The capture icon: a root group of the PS2's own (card CPBAR).
     if let Some(icon) = hud.capture.as_ref().filter(|_| tree) {
@@ -1952,11 +2199,99 @@ fn draw_tree(hud: &Hud, art: &HudArt, f: &Frame, skip: Option<usize>) -> HudFram
     if let Some(page) = &hud.spawn {
         ctx.spawn_page(page, &f.panel());
     }
+    if let Some((r, side)) = reticle.zip(reticle_tile) {
+        let half = side as f32 * 0.5;
+        let p = hud.elems[r].pos;
+        let parent = Mat4::from_translation(Vec3::new(-p.x, -p.y, 0.0));
+        let reticle_scale = if first_person_stereo {
+            // OURS, measure: outline size and bullseye visibility on Quest.
+            f.scale().map(|axis| axis * 0.4)
+        } else {
+            scale
+        };
+        let screen = Screen {
+            origin: [half, size[1] + half],
+            scale: reticle_scale,
+        };
+        ctx.out.reticle_batch_start = Some(ctx.out.batches.len());
+        ctx.element(r, &parent, &screen);
+    }
     ctx.out
+}
+
+impl Ctx<'_> {
+    fn damage_flash(&mut self, [w, h]: [f32; 2], alpha: f32) {
+        if alpha > 0.0 {
+            self.fill(
+                usize::MAX,
+                &Screen { origin: [0.0; 2], scale: [1.0; 2] },
+                [0.0, 0.0, w, h],
+                [1.0, 0.0, 0.0, alpha],
+            );
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ctf_countdown_draws_at_each_eye_position_but_not_on_the_shared_visor() {
+        let layout = HudLayout {
+            name: "empty".into(),
+            nodes: Vec::new(),
+        };
+        let mut hud = Hud::new(&layout, &layout);
+        let mut art = HudArt::default();
+        let role = crate::typography::Face::Tiny.role();
+        art.fonts.insert(
+            role.into(),
+            HudFont {
+                name: role.into(),
+                line_height: 12,
+                pages: vec!["countdown".into()],
+                glyphs: vec![manifest::hud::HudGlyph {
+                    code: u16::from(b'8'),
+                    page: 0,
+                    advance: 7,
+                    x0: 0,
+                    x1: 7,
+                    y0: 0,
+                    y1: 10,
+                    uv: [0.0, 1.0, 0.0, 1.0],
+                }],
+            },
+        );
+        let timer = crate::hud_tree::FlagTimer {
+            ndc: [0.0, 0.2],
+            seconds: 8,
+            alpha: 0.5,
+        };
+        hud.flag_timers.push(timer);
+        let size = [320.0, 320.0];
+        assert_eq!(draw(&hud, &art, size).verts.len(), 4);
+        let visor = draw_viewport(
+            &hud,
+            &art,
+            size,
+            Viewport::Peripheral { reticle_tile: None },
+        );
+        assert!(visor.verts.is_empty());
+        let [left, right] = [-0.25, 0.25].map(|x| {
+            let timer = crate::hud_tree::FlagTimer {
+                ndc: [x, 0.2],
+                ..timer
+            };
+            draw_eye_markers(&hud, &art, size, &[], None, &[timer], 0.0)
+        });
+        for eye in [&left, &right] {
+            assert_eq!(eye.verts.len(), 4);
+            assert_eq!(eye.batches[0].texture, "countdown");
+            assert!(eye.verts.iter().all(|v| v.color[3] == 0.5));
+        }
+        let dx = right.verts[0].pos[0] - left.verts[0].pos[0];
+        assert!((dx - 80.0).abs() < 1e-3);
+    }
+
     #[test]
     fn distance_padding_keeps_text_bounds_alignment_and_shadow_spacing() {
         use manifest::hud::{HudDistanceFont, HudDistanceGlyph, HudGlyph, HudLayout};
@@ -2317,6 +2652,71 @@ mod damage_flash_tests {
         assert!(draw(&hud, &HudArt::default(), [1280.0, 720.0])
             .verts
             .is_empty());
+    }
+
+    #[test]
+    fn first_person_stereo_scales_the_stock_reticle_around_the_tile_center() {
+        let hud = super::frame_identity::reticle_hud();
+        let art = super::frame_identity::art();
+        let size = [960.0, 720.0];
+        let standard = draw(&hud, &art, size);
+        let stereo = draw_viewport(
+            &hud,
+            &art,
+            size,
+            Viewport::FirstPersonStereo { reticle_tile: Some(144) },
+        );
+        assert!(!standard.verts.is_empty());
+        assert_eq!(stereo.reticle_batch_start, Some(0));
+        assert_eq!(stereo.batches, standard.batches);
+        assert_eq!(stereo.indices, standard.indices);
+        assert_eq!(stereo.verts.len(), standard.verts.len());
+
+        let origin = Frame::window(size).project([0.5, 0.4375]);
+        for (ordinary, tiled) in standard.verts.iter().zip(&stereo.verts) {
+            assert_eq!(ordinary.uv, tiled.uv);
+            assert_eq!(ordinary.color, tiled.color);
+            assert_eq!(ordinary.pos[2], tiled.pos[2]);
+            assert!(((ordinary.pos[0] - origin[0]) * 0.4 - (tiled.pos[0] - 72.0)).abs() < 1e-4);
+            assert!(((ordinary.pos[1] - origin[1]) * 0.4 - (tiled.pos[1] - 792.0)).abs() < 1e-4);
+        }
+        let no_aim_point = draw_viewport(
+            &hud,
+            &art,
+            size,
+            Viewport::FirstPersonStereo { reticle_tile: None },
+        );
+        assert!(no_aim_point.verts.is_empty());
+    }
+
+    #[test]
+    fn first_person_stereo_draws_damage_in_each_eye() {
+        let layout = manifest::hud::HudLayout {
+            name: String::new(),
+            nodes: Vec::new(),
+        };
+        let mut hud = Hud::new(&layout, &layout);
+        let art = HudArt::default();
+        hud.damage_flash = 0.5;
+        assert!(draw_viewport(
+            &hud,
+            &art,
+            [800.0, 720.0],
+            Viewport::FirstPersonStereo { reticle_tile: None },
+        ).verts.is_empty());
+        for size in [[800.0, 720.0], [820.0, 730.0]] {
+            for alpha in [0.5, 0.25, 0.0] {
+                let eye = draw_eye_markers(&hud, &art, size, &[], None, &[], alpha);
+                if alpha == 0.0 {
+                    assert!(eye.verts.is_empty());
+                } else {
+                    assert_eq!(eye.verts.len(), 4);
+                    assert_eq!(eye.verts[0].pos, [0.0, 0.0, 0.0]);
+                    assert_eq!(eye.verts[2].pos, [size[0], size[1], 0.0]);
+                    assert!(eye.verts.iter().all(|v| v.color == [1.0, 0.0, 0.0, alpha]));
+                }
+            }
+        }
     }
 }
 

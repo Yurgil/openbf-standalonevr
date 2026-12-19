@@ -501,7 +501,7 @@ fn wire_codec_never_transmits_or_retains_tracked_vr_inputs() {
     use core::sim::{TrackedCombat, TrackedShot};
     let vr_pad = PadState {
         lx: 123,
-        buttons: 1,
+        buttons: core::sim::buttons::HERO_ACCEPT | core::sim::buttons::ZOOM,
         tracked_shots: [
             Some(TrackedShot {
                 grip: [0, 1000, 0],
@@ -527,7 +527,27 @@ fn wire_codec_never_transmits_or_retains_tracked_vr_inputs() {
     let decoded = read_pad(&mut rd, &dirty_base).unwrap();
     assert!(rd.is_done());
     assert_eq!(decoded.lx, 123);
-    assert_eq!(decoded.buttons, 1);
+    assert_eq!(decoded.buttons, vr_pad.buttons);
+    assert_eq!(strip_tracked_inputs(vr_pad), decoded);
     assert_eq!(decoded.tracked_shots, [None; 2]);
     assert_eq!(decoded.tracked_combat, None);
+}
+
+#[test]
+fn rejects_legacy_quest_headers_before_decoding_chunks() {
+    let header = Header {
+        protocol: PROTOCOL,
+        conn: 1,
+        seq: 0,
+        ack: 0,
+        ack_bits: 0,
+    };
+    for protocol in [11, 13] {
+        let mut old = Writer::new();
+        Header { protocol, ..header }.write(&mut old);
+        assert_eq!(parse_header(&old.buf), Err(DropReason::Protocol(protocol)));
+    }
+    let mut current = Writer::new();
+    header.write(&mut current);
+    assert_eq!(parse_header(&current.buf).unwrap().0.protocol, PROTOCOL);
 }

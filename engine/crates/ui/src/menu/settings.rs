@@ -253,6 +253,7 @@ impl PausePage {
                 )
             }
             Self::Settings(category) => (Self::Options, Row::Settings(category)),
+            Self::HudLayout => (Self::Settings(SettingsPage::Graphics), Row::HudLayout),
             Self::Cheats => (Self::Settings(SettingsPage::Game), Row::Cheats),
         };
         Some((page, row))

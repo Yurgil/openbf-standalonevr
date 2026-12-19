@@ -1430,6 +1430,7 @@ mod tick_tests {
             weapon_class,
             origin: at,
             dir: Vec3::NEG_Z,
+            trigger: None,
         };
         walk.sim.events = vec![
             click(ammo),
@@ -1498,6 +1499,7 @@ mod tick_tests {
             weapon_class,
             origin: at,
             dir: Vec3::NEG_Z,
+            trigger: None,
         };
         walk.sim.tick = 2;
         walk.sim.events = vec![shot(cannon), shot(own as u32)];

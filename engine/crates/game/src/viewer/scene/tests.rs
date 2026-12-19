@@ -523,6 +523,17 @@ fn render_options_switch_live_without_reuploading_the_scene() {
     assert_ne!(frames[0], frames[1]);
     assert_ne!(frames[1], frames[2]);
     assert_eq!(frames[0], frames[3]);
+    let mut quest = world::upload_scene_with_terrain_lod(&mut r, &scene, false).unwrap();
+    assert!(quest.terrain_lod.is_none());
+    assert!(quest.draws.iter().all(|draw| draw.layer != DrawLayer::FarSheet));
+    // An old Quest profile with the option on still gets the full ground.
+    let look = render::Look {
+        terrain_lod: true,
+        softness: false,
+        ..Default::default()
+    };
+    quest.apply_look(&mut r, &look);
+    assert_eq!(frame(&mut r, &quest), frames[0]);
     if let Some(out) = std::env::var_os("OPENBF_RENDER_OPTIONS_PICTURES") {
         let out = std::path::PathBuf::from(out);
         std::fs::create_dir_all(&out).unwrap();

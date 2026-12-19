@@ -1,6 +1,21 @@
 //! Game library: asset loading + viewer wiring. The binary is the CLI.
 // Test code may use f32::max/min; the sim may not (clippy.toml, LAN_MULTIPLAYER.md §7).
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
+
+#[cfg(target_os = "android")]
+extern crate self as game;
+#[cfg(target_os = "android")]
+#[doc(hidden)]
+pub mod android;
+#[cfg(target_os = "android")]
+#[doc(hidden)]
+pub use android::log as android_log;
+// Android links the shell and battle code normally entered through the CLI.
+#[cfg(target_os = "android")]
+#[allow(dead_code)]
+#[path = "main.rs"]
+mod android_runtime;
+
 pub mod alloc_count;
 pub mod ambience;
 pub mod animated_props;

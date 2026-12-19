@@ -217,7 +217,7 @@ fn ads_prone_pictures() {
             vis.prepare_view(walk, &cam, SIZE[0] as f32 / SIZE[1] as f32);
             let mut skinned = vis.draws(walk);
             draws.extend(vis.weapon_draws(walk));
-            let (arms, gun) = vis.first_person_draws(walk, &cam);
+            let (arms, gun) = vis.first_person_draws(walk, &cam, false);
             let fp = arms.len() + gun.len();
             skinned.extend(arms);
             draws.extend(gun);

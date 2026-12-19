@@ -115,7 +115,8 @@ impl ReplayFrame {
             walk.camera()
         };
         let (width, height) = r.size();
-        let (draws, skinned) = self.build_view(r, gpu, walk, &cam, v.cam_set, (width, height))?;
+        let (draws, skinned) =
+            self.build_view(r, gpu, walk, &cam, v.cam_set, (width, height), None)?;
         match &mut self.overlay {
             Some(o) => {
                 let model = hud_model(walk, &mut self.feed, 4.0 / 3.0);
@@ -150,6 +151,7 @@ impl ReplayFrame {
         cam: &render::Camera,
         cam_set: bool,
         size: (u32, u32),
+        eyes: Option<&[render::StereoView; 2]>,
     ) -> Result<(Vec<render::DrawCmd>, Vec<render::SkinnedDrawCmd>)> {
         let cam = *cam;
         // Replay presentation uses elapsed sim time, independent of capture cadence.
@@ -192,13 +194,17 @@ impl ReplayFrame {
         self.deka_vis.eye = Some(cam.position);
         draws.extend(self.deka_vis.draws(r, &walk.sim));
         let (width, height) = size;
-        self.vis
-            .prepare_view(walk, &cam, width as f32 / height.max(1) as f32);
+        if let Some(eyes) = eyes {
+            self.vis.prepare_quest_stereo_view(walk, eyes);
+        } else {
+            self.vis
+                .prepare_view(walk, &cam, width as f32 / height.max(1) as f32);
+        }
         let mut skinned = self.vis.draws(walk);
         draws.extend(self.vis.weapon_draws(walk));
         draws.extend(self.vis.cloth_draws(r, walk));
         if !cam_set {
-            let (arms, gun) = self.vis.first_person_draws(walk, &cam);
+            let (arms, gun) = self.vis.first_person_draws(walk, &cam, eyes.is_some());
             skinned.extend(arms);
             draws.extend(gun);
         }

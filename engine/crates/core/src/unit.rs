@@ -556,8 +556,11 @@ impl Unit {
     }
 
     pub fn first_person_view(&self) -> bool {
-        self.first_person
-            && self.alive
+        self.first_person && self.can_use_first_person_view()
+    }
+
+    pub fn can_use_first_person_view(&self) -> bool {
+        self.alive
             && self.mount.is_none()
             && self.droideka.is_none()
             && !matches!(
@@ -596,6 +599,11 @@ impl Unit {
         let (_, right, _) = self.aim_frame();
         let ahead = Vec3::new(right.z, 0.0, -right.x);
         self.soldier.pos + Vec3::Y * t0.y + ahead * t0.z - right * t0.x
+    }
+
+    /// Y-up standing/crouched/prone origin for room-space tracking.
+    pub fn tracked_eye_origin(&self) -> Vec3 {
+        self.soldier.pos + Vec3::Y * fire_point_tables(self.soldier.stance).0.y
     }
 
     pub fn eye_point(&self, rules: GroundRules) -> Vec3 {

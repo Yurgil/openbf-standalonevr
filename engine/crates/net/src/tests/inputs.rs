@@ -15,11 +15,11 @@ fn lossy() -> LinkParams {
     }
 }
 
-/// A one-local client's datagrams are byte for byte what they were before
-/// several locals could share a machine (hash pinned on the build before
-/// `LocalInputs`).
+/// One local player must send the same datagrams as desktop v14 (c39446867aed).
+/// The hash includes the version in each header, so a protocol bump changes it.
 #[test]
-fn inputs_one_local_datagrams_unchanged() {
+fn inputs_one_local_v14_datagrams() {
+    assert_eq!(PROTOCOL, 14);
     let mut net = Net::new(5, lossy(), Net::host_config());
     net.join(1, "Solo", 101, Player::new(7.0, 1.0, 6));
     net.join(2, "Other", 102, Player::new(16.7, 1.0004, 7));
@@ -32,9 +32,9 @@ fn inputs_one_local_datagrams_unchanged() {
     assert_eq!(
         hashes,
         vec![
-            0x9a89_c5fa_efd3_90c5,
-            0x4c13_b833_482b_b6cc,
-            0xa817_94fa_32a5_0ce7
+            0x01d9_50ee_2e66_24ef,
+            0x6895_aacc_5cb0_adf8,
+            0x6c7e_feaf_de4c_ba87
         ]
     );
 }

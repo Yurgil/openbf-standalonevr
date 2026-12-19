@@ -128,6 +128,8 @@ pub(super) struct TickHook<'a> {
     pub foley: Option<&'a mut game::foley::Foley>,
     pub engines: &'a mut game::engine_sound::EngineSounds,
     pub ambience: &'a game::ambience::Ambience,
+    #[cfg(target_os = "android")]
+    pub tracking: Option<super::quest_view::TrackingFrame>,
     pub blackbox: Option<&'a mut game::blackbox::BlackBox>,
     pub rumble_strength: f32,
     pub rumble_on_fire: bool,
@@ -135,6 +137,10 @@ pub(super) struct TickHook<'a> {
     pub gilrs: Option<&'a mut gilrs::Gilrs>,
     pub active_pad: &'a input::ActivePad<gilrs::GamepadId>,
     pub rumble_effect: &'a mut Option<gilrs::ff::Effect>,
+    #[cfg(target_os = "android")]
+    pub xr: Option<&'a game::android::openxr::OpenXr>,
+    #[cfg(target_os = "android")]
+    pub touch_fire_hands: game::rumble::TouchFireHands,
     pub matchlog: Option<&'a mut game::matchlog::MatchLog>,
     pub session_stats: Option<&'a mut game::session_stats::SessionStats>,
     pub frame_profile: Option<&'a mut game::frame_profile::FrameProfile>,
@@ -208,6 +214,12 @@ impl TickHook<'_> {
                 .filter(|_| !lockstep && walk.local_count() == 1)
                 .and_then(|ext| ext.stereo_view(&super::xr::sim_view(walk)))
                 .map_or(listener, |view| super::xr::listener(&view));
+            #[cfg(target_os = "android")]
+            let listener = if self.xr.is_some() && walk.local_count() == 1 {
+                super::quest_view::listener(walk, self.tracking)
+            } else {
+                listener
+            };
             play_event_sounds(
                 audio,
                 sl,
@@ -252,16 +264,26 @@ impl TickHook<'_> {
             if let Some(ext) = self.display_ext.filter(|_| !lockstep) {
                 ext.on_sim_events(&super::xr::sim_view(walk), self.rumble_strength);
             }
-            if let Some(pulse) = self.rumble_tick.pulse(
+            #[cfg(target_os = "android")]
+            let touch_fire_hands = self.touch_fire_hands;
+            #[cfg(not(target_os = "android"))]
+            let touch_fire_hands = Default::default();
+            if let Some(feedback) = self.rumble_tick.pulse(
                 &walk.sim,
                 walk.player,
                 st.previous_mount,
                 self.rumble_on_fire,
+                touch_fire_hands,
             ) {
                 if let Some(g) = self.gilrs.as_deref_mut() {
                     if let Some((id, _)) = input::active_gamepad(g, self.active_pad) {
-                        *self.rumble_effect = input::rumble(g, id, pulse, self.rumble_strength);
+                        *self.rumble_effect =
+                            input::rumble(g, id, feedback.pulse, self.rumble_strength);
                     }
+                }
+                #[cfg(target_os = "android")]
+                if let Some(xr) = self.xr {
+                    xr.play_haptics(&feedback, self.rumble_strength);
                 }
             }
         }

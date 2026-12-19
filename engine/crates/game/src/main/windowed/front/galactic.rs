@@ -1973,19 +1973,7 @@ impl GcSession {
                     self.lan_follow(ui, GcScreen::BattleResult);
                     return GcCommandResult::Stay;
                 }
-                let (has_winner, has_pending) = self
-                    .state
-                    .as_ref()
-                    .map_or((false, false), |s| (s.winner.is_some(), s.pending.is_some()));
-                let res = if has_winner {
-                    ui.set_screen(GcScreen::CampaignEnd);
-                    self.sync_ui(ui);
-                    GcCommandResult::Stay
-                } else if has_pending {
-                    self.begin_card_pick(ui, save_dir)
-                } else {
-                    self.advance_ai_turns(ui, save_dir)
-                };
+                let res = self.advance_ai_turns(ui, save_dir);
                 self.lan_after_change(ui, ui.screen);
                 self.ask_launch(res)
             }
@@ -2046,6 +2034,10 @@ impl GcSession {
                 let path = save_dir.join(format!("{save_id}.gcs"));
                 match read_save(&path) {
                     Ok(mut state) => {
+                        // A load can come from Pause while another turn is
+                        // playing. Its preview must not replace the loaded map.
+                        self.replay = None;
+                        ui.replaying = false;
                         self.last_result = None;
                         self.card_picked = [false, false];
                         self.fleet_pick = None;
@@ -2062,9 +2054,7 @@ impl GcSession {
                         }
                         self.read_only_reason = None;
                         state.sync_installed_maps(&self.installed_maps);
-                        let has_winner = state.winner.is_some();
-                        let has_pending = state.pending.is_some();
-                        self.victory_movie_queued = has_winner;
+                        self.victory_movie_queued = state.winner.is_some();
                         if self.is_lan_host() {
                             // A saved LAN campaign resumes with this session's seats:
                             // each keeps the side its name had, newcomers the first.
@@ -2076,18 +2066,9 @@ impl GcSession {
                         }
                         self.state = Some(state);
                         self.ensure_selected_fleet();
-                        if has_winner {
-                            ui.set_screen(GcScreen::CampaignEnd);
-                            self.sync_ui(ui);
-                            GcCommandResult::Stay
-                        } else if has_pending {
-                            self.begin_card_pick(ui, save_dir)
-                        } else {
-                            ui.set_screen(GcScreen::GalaxyOverview);
-                            self.sync_ui(ui);
-                            self.focus_selected_fleet_body(ui);
-                            GcCommandResult::Stay
-                        }
+                        // The post-battle autosave can already be on the AI's
+                        // turn. Resume at the same point as ContinueAfterResult.
+                        self.advance_ai_turns(ui, save_dir)
                     }
                     Err(e) => {
                         ui.status_message = Some(format!("Load failed: {e}"));
@@ -2340,6 +2321,8 @@ impl GcSession {
 
     /// A new or loaded campaign is in play here: fresh flags, the autosave, the galaxy.
     fn begin_campaign(&mut self, state: GcState, ui: &mut GcUiState, save_dir: &Path) {
+        self.replay = None;
+        ui.replaying = false;
         self.state = Some(state);
         self.save_id = None;
         self.last_result = None;
@@ -2986,6 +2969,10 @@ mod lan_tests;
 #[cfg(test)]
 #[path = "galactic_key_tests.rs"]
 mod key_tests;
+
+#[cfg(test)]
+#[path = "quest_gc_tests.rs"]
+mod quest_gc_tests;
 
 #[cfg(test)]
 pub(in super::super) mod tests {

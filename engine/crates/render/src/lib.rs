@@ -95,17 +95,19 @@ mod shadow;
 mod sun_flare;
 mod sun_shadow;
 pub use shadow::ShadowMesh;
+mod reticle;
 mod sky;
 mod specular;
 mod stars;
+mod stereo_hud;
 mod terrain_light;
 mod texture;
 mod underwater;
-mod reticle;
 mod visor;
 mod water_reflect;
 mod world_scale;
 mod world_wgsl;
+pub use stereo_hud::stereo_reticle_tile;
 
 pub use bc::BcFormat;
 pub use bloom::Bloom;
@@ -122,7 +124,10 @@ pub use energy_dome::{EnergyDome, EnergyDomeLook, EnergyDomeMesh, EnergyDomeVert
 pub use falling::{ForestBirdType, LeafActor, LeafEmitter};
 pub use filter::{box_side, FrameFilter};
 pub use fog_cloud::FogCloud;
-pub use frame::{Frame, FrameStats, FrameTarget, OverlayFn, ViewFov, ViewProjection, ViewSlot};
+pub use frame::{
+    Frame, FrameStats, FrameTarget, GpuEyeSample, OverlayFn, StereoOverlay, StereoView, ViewFov,
+    ViewProjection, ViewSlot,
+};
 pub use frame_ab::{FrameAb, TIER_NAMES};
 pub use grass::{sprite_quad, sway, GrassClass, GrassPatch, GrassSprite, ViewAxes};
 pub use leaf::{LeafClass, LeafObject, LeafSprite};
@@ -137,6 +142,7 @@ pub use mesh::{
 };
 pub use particles::{ParticleDraw, ParticleShape};
 pub use point_light::{LitSphere, PointLight, SpotCone, MAX_POINT_LIGHTS};
+pub use reticle::{ReticlePass, WorldReticle};
 pub use sky::{
     mirror_squash, spin as sky_spin, Placement, SkyFlight, SkyMode, SkyShell, MIRROR_LIFT,
 };
@@ -147,7 +153,6 @@ pub use terrain_light::{
     LitPatch, TerrainLight, TerrainLights, LIGHTS_PER_PATCH, MAX_LIT_PATCHES, MAX_TERRAIN_LIGHTS,
 };
 pub use texture::{BumpDesc, DetailDesc, EnvDesc, SamplerMode, TextureDesc, TextureHandle, WrapV};
-pub use reticle::{ReticlePass, WorldReticle};
 pub use underwater::UnderwaterTint;
 pub use visor::{Visor, VisorEye, VisorPass};
 pub use world_wgsl::WORLD_WGSL;
@@ -287,16 +292,23 @@ struct NoDiscard {
 
 enum Target {
     Window {
-        surface: wgpu::Surface<'static>,
+        surface: Option<wgpu::Surface<'static>>,
         config: wgpu::SurfaceConfiguration,
         /// Read for its size when the surface goes out of date.
         window: Arc<winit::window::Window>,
+        #[cfg(target_os = "android")]
+        instance: Option<wgpu::Instance>,
+        #[cfg(target_os = "android")]
+        adapter: wgpu::Adapter,
+        #[cfg(target_os = "android")]
+        output: Option<device::AndroidOutput>,
     },
     Headless {
         texture: wgpu::Texture,
         view: wgpu::TextureView,
         width: u32,
         height: u32,
+        mono_rect: Option<[u32; 4]>,
     },
 }
 
@@ -306,6 +318,8 @@ pub struct Renderer {
     target: Target,
     capture_flat: bool,
     flat_frame: Option<FrameTarget>,
+    stereo_hud: Option<stereo_hud::StereoHud>,
+    stereo_eye: Option<usize>,
     /// Color format of the render target (surface or headless texture).
     format: wgpu::TextureFormat,
     depth_view: wgpu::TextureView,

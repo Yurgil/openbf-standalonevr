@@ -240,6 +240,7 @@ pub fn apply_menu_action(
         | MenuAction::SetGraphicsTier(_)
         | MenuAction::SetAutoQuality(_)
         | MenuAction::SetWindowMode(_)
+        | MenuAction::SetQuestStereo(_)
         | MenuAction::CycleInputIcons(_)
         | MenuAction::ToggleViewpoint
         | MenuAction::SetSplitTwoPlayer(_)

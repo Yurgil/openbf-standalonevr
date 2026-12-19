@@ -23,6 +23,29 @@ fn screen_scene() -> (Sim, UnitHandle) {
 }
 
 #[test]
+fn hero_accept_ignores_spawn_accept_coalesced_into_the_same_pad() {
+    let (mut sim, p) = screen_scene();
+    earn(&mut sim, p, 10);
+    sim.step(&[PadState::default()]);
+    assert!(sim.hero_offer(0).is_some());
+    let combined = PadState {
+        buttons: buttons::HERO_ACCEPT | buttons::SPAWN_ACCEPT | buttons::JUMP,
+        ..PadState::default()
+    };
+    sim.step(&[combined]);
+    assert_eq!(sim.spawn_stage[0], SpawnStage::Map);
+    assert!(
+        sim.spawn_post_selected(0).is_some(),
+        "a post could be confirmed"
+    );
+    sim.step(&[combined]); // the host may repeat the last held pad
+    assert_eq!(sim.spawn_stage[0], SpawnStage::Map);
+    sim.step(&[PadState::default()]);
+    tap(&mut sim, buttons::SPAWN_ACCEPT);
+    assert_eq!(sim.spawn_stage[0], SpawnStage::Class);
+}
+
+#[test]
 fn hero_offer_opens_normal_map_then_spawns_at_the_confirmed_post() {
     let (mut sim, p) = screen_scene();
     earn(&mut sim, p, 10);

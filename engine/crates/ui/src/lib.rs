@@ -28,6 +28,7 @@ pub mod hud_ambush;
 pub mod hud_capture;
 pub mod hud_draw;
 pub mod hud_flag;
+pub mod hud_layout;
 pub mod hud_map;
 pub mod hud_popup;
 pub mod hud_scope;

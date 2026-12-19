@@ -43,6 +43,7 @@ impl Shots {
                     weapon_class,
                     origin,
                     dir,
+                    ..
                 } => Some(Shot {
                     event,
                     unit,
@@ -131,6 +132,7 @@ mod tests {
             weapon_class: class as u32,
             origin: Vec3::ZERO,
             dir,
+            trigger: None,
         }
     }
 

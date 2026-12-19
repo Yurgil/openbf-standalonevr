@@ -20,6 +20,19 @@ pub struct HudLock {
     pub pulse: f32,
 }
 
+impl HudLock {
+    pub(crate) fn marker(&self) -> crate::hud_tree::LockMarker {
+        crate::hud_tree::LockMarker {
+            pulse: self.pulse,
+            ndc: self.ndc,
+            on_screen: self.on_screen,
+            visible: self.visible,
+            distance: self.distance,
+            flyer: self.flyer,
+        }
+    }
+}
+
 pub fn feed_lock(
     hud: &mut Hud,
     lock: Option<&HudLock>,
@@ -74,14 +87,7 @@ pub fn feed_lock(
         }
     }
     hud.space = m_space;
-    hud.lock_marker = lock.map(|l| crate::hud_tree::LockMarker {
-        pulse: l.pulse,
-        ndc: l.ndc,
-        on_screen: l.on_screen,
-        visible: l.visible,
-        distance: l.distance,
-        flyer: l.flyer,
-    });
+    hud.lock_marker = lock.map(HudLock::marker);
     for (k, (position, disable)) in WEAPON.iter().enumerate() {
         let charge = lock.and_then(|l| l.charge[k]);
         if let Some(c) = charge {

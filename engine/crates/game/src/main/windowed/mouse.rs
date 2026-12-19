@@ -299,7 +299,7 @@ mod tests {
         a.screen = Screen::Battle;
         assert!(!a.can_grab(), "viewer without player");
         a.walk = Some((
-            game::walk::WalkSim::new(42, glam::Vec3::ZERO, None),
+            Box::new(game::walk::WalkSim::new(42, glam::Vec3::ZERO, None)),
             render::MeshHandle::default(),
         ));
         assert!(a.can_grab(), "live battle");
@@ -332,7 +332,7 @@ mod tests {
         let mut a = app();
         a.screen = Screen::Battle;
         a.walk = Some((
-            game::walk::WalkSim::new(42, glam::Vec3::ZERO, None),
+            Box::new(game::walk::WalkSim::new(42, glam::Vec3::ZERO, None)),
             render::MeshHandle::default(),
         ));
         a
@@ -564,7 +564,7 @@ mod tests {
         let mut a = app();
         a.screen = Screen::Battle;
         a.walk = Some((
-            game::walk::WalkSim::new(42, glam::Vec3::ZERO, None),
+            Box::new(game::walk::WalkSim::new(42, glam::Vec3::ZERO, None)),
             render::MeshHandle::default(),
         ));
         let walk = &mut a.walk.as_mut().unwrap().0;

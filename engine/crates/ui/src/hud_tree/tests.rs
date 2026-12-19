@@ -159,6 +159,11 @@ fn message_hud() -> Hud {
         nodes: vec![],
     };
     let mut hud = Hud::new(&layout, &none);
+    hud.set_fonts(&game_font());
+    hud
+}
+
+fn game_font() -> HashMap<String, HudFont> {
     let glyph = |code: u16| manifest::hud::HudGlyph {
         code,
         page: 0,
@@ -172,11 +177,10 @@ fn message_hud() -> Hud {
     let font = HudFont {
         name: "gamefont_tiny".into(),
         line_height: 15,
-        pages: vec![],
+        pages: vec!["tiny".into()],
         glyphs: (32..127).map(glyph).collect(),
     };
-    hud.set_fonts(&HashMap::from([("gamefont_tiny".to_string(), font)]));
-    hud
+    HashMap::from([("gamefont_tiny".to_string(), font)])
 }
 
 fn say(hud: &mut Hud, text: &str, color: [u8; 3]) {
@@ -188,6 +192,157 @@ fn say(hud: &mut Hud, text: &str, color: [u8; 3]) {
 
 fn lines(hud: &Hud) -> &MultiLine {
     hud.elems[0].lines.as_deref().expect("a message box")
+}
+
+#[test]
+fn peripheral_feed_limits_width_and_shows_only_the_two_newest_visible_lines() {
+    use crate::hud_draw::{draw_viewport, HudArt, Viewport};
+
+    let mut hud = message_hud();
+    say(&mut hud, "First", [255, 0, 0]);
+    say(&mut hud, "Second", [0, 255, 0]);
+    say(&mut hud, &"A".repeat(120), [0, 0, 255]);
+    for _ in 0..52 {
+        hud.advance(1.0 / 30.0);
+    }
+    assert_eq!(lines(&hud).shown.len(), 3);
+
+    let art = HudArt { fonts: game_font(), ..Default::default() };
+    let [w, h] = [1664.0, 1664.0];
+    let frame = draw_viewport(&hud, &art, [w, h], Viewport::Peripheral { reticle_tile: None });
+    assert!(frame.verts.iter().any(|v| v.color[1] > 0.0));
+    assert!(frame.verts.iter().any(|v| v.color[2] > 0.0));
+    assert!(frame.verts.iter().all(|v| {
+        v.color[0] == 0.0 && v.pos[0] >= 0.099 * w && v.pos[0] < 0.381 * w
+            && v.pos[1] >= 0.219 * h && v.pos[1] < 0.276 * h
+    }));
+}
+
+#[test]
+fn peripheral_minimap_fits_inside_the_upper_right_of_a_square_eye() {
+    use crate::hud_draw::{draw_viewport, HudArt, Viewport};
+
+    let s = |v: &str| HudArg::Str(v.into());
+    let n = HudArg::Num;
+    let layout = HudLayout {
+        name: "eye".into(),
+        nodes: vec![node("Map", &[s("player1map")], vec![
+            node("Position", &[n(0.86), n(0.18), n(0.0), s("Viewport")], vec![]),
+            node("Scale", &[n(0.9), n(0.9), n(0.9)], vec![]),
+            node("EventEnable", &[s("show_map")], vec![]),
+        ])],
+    };
+    let empty = HudLayout { name: "empty".into(), nodes: Vec::new() };
+    let mut hud = Hud::new(&layout, &empty);
+    hud.map = Some(crate::hud_map::MapModel {
+        image: Some("map_backdrop".into()),
+        radius: 150.0,
+        extent: 500.0,
+        ..Default::default()
+    });
+    hud.send("show_map", EventValue::None, &|_| false);
+    hud.advance(1.0);
+    let side = 1664.0;
+    let frame = draw_viewport(&hud, &HudArt::default(), [side; 2], Viewport::Peripheral { reticle_tile: None });
+    assert!(frame.batches.iter().any(|batch| batch.texture == "map_backdrop"));
+    assert!(frame.verts.iter().all(|v| {
+        v.pos[0] >= 0.70 * side && v.pos[0] < 0.985 * side
+            && v.pos[1] >= 0.015 * side && v.pos[1] < 0.25 * side
+    }));
+    let layout = crate::hud_layout::Layout::from([("map".into(), [-0.3, 0.25, 0.5])]);
+    let edited = crate::hud_draw::draw_viewport_layout(&hud, &HudArt::default(), [side; 2],
+        Viewport::Peripheral { reticle_tile: None }, Some(&layout));
+    assert!(edited.has_widget(crate::hud_layout::Element::Map));
+    assert_eq!(frame.verts.len(), edited.verts.len());
+    let before = crate::hud_draw::vertex_bounds(frame.verts.iter());
+    let after = crate::hud_draw::vertex_bounds(edited.verts.iter());
+    assert!((after[2] - after[0] - 0.5 * (before[2] - before[0])).abs() < 1e-4);
+    assert!(after[2] < before[0] && after[1] > before[3]);
+}
+
+#[test]
+fn stereo_head_turn_rotates_minimap_but_not_campaign_pointer() {
+    use crate::hud_draw::{self, campaign, HudArt, HudFrame, HudMesh, HudMeshPart, Viewport};
+    use crate::hud_map::MapModel;
+
+    let layout = HudLayout {
+        name: "map".into(),
+        nodes: vec![node(
+            "Map",
+            &[HudArg::Str("player1map".into())],
+            vec![node("EventEnable", &[HudArg::Str("show_map".into())], vec![])],
+        )],
+    };
+    let empty = HudLayout { name: "empty".into(), nodes: vec![] };
+    let mut hud = Hud::new(&layout, &empty);
+    let gameplay_heading = 0.25;
+    hud.map = Some(MapModel {
+        eye: [10.0, -20.0],
+        heading: gameplay_heading,
+        radius: 50.0,
+        extent: 200.0,
+        turn: 0.4,
+        ..Default::default()
+    });
+    hud.send("show_map", EventValue::None, &|_| false);
+    hud.advance(1.0);
+
+    let mut art = HudArt::default();
+    art.meshes.insert(
+        "hud_map_fov".into(),
+        HudMesh {
+            parts: vec![HudMeshPart {
+                texture: "test_fov".into(),
+                // A synthetic arrow in the same XZ plane as the FOV mesh.
+                positions: vec![[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 2.0]],
+                uvs: vec![[0.0; 2]; 3],
+                indices: vec![0, 1, 2],
+                ..Default::default()
+            }],
+        },
+    );
+    let page = campaign::Model {
+        objectives: vec![],
+        selected: 0,
+        footer: Default::default(),
+    };
+    let small = |hud: &Hud| {
+        hud_draw::draw_viewport(
+            hud,
+            &art,
+            [1000.0; 2],
+            Viewport::Peripheral { reticle_tile: None },
+        )
+    };
+    let large = |hud: &Hud| campaign::draw(hud, &art, &page, [640.0, 480.0]);
+    let positions = |frame: HudFrame, texture| -> Vec<_> {
+        let batch = frame.batches.iter().find(|b| b.texture == texture).unwrap();
+        frame.indices[batch.first as usize..(batch.first + batch.count) as usize]
+            .iter()
+            .map(|&i| frame.verts[i as usize].pos)
+            .collect()
+    };
+    let north = "hud_map_northpointer";
+    let north_before = positions(small(&hud), north);
+    let pointer_before = positions(large(&hud), "test_fov");
+
+    let head_yaw = -gameplay_heading + std::f32::consts::FRAC_PI_2;
+    hud.map.as_mut().unwrap().set_minimap_camera_yaw(head_yaw);
+    let north_after = positions(small(&hud), north);
+    assert_ne!(north_after, north_before, "the minimap must follow the head");
+    assert_eq!(
+        positions(large(&hud), "test_fov"),
+        pointer_before,
+        "a head-only turn must not rotate the campaign pointer",
+    );
+
+    // A gameplay turn of the same angle still rotates the campaign pointer
+    // and provides the reference for the minimap's new direction.
+    let map = hud.map.as_mut().unwrap();
+    map.minimap_heading = None;
+    map.heading = -head_yaw;
+    assert_eq!(positions(small(&hud), north), north_after);
+    assert_ne!(positions(large(&hud), "test_fov"), pointer_before);
 }
 
 /// Card EVMSG's timing, at the PS2's 30 Hz: a line queued at t = 0 is

@@ -264,6 +264,7 @@ impl ShotLedger {
                 weapon_class,
                 origin,
                 dir,
+                ..
             } = *e
             {
                 if u.index != unit {

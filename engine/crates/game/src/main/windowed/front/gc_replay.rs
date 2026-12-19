@@ -303,6 +303,76 @@ mod tests {
         s
     }
 
+    #[test]
+    fn loading_post_battle_autosave_runs_the_same_ai_turn_as_continue() {
+        let tmp = std::env::temp_dir().join(format!("openbf_gc_result_{}", std::process::id()));
+        let dir = saves_dir(&tmp, "Result");
+        let mut s = started("Result");
+        let mut ui = GcUiState::default();
+        let attack = GcUiCommand::MoveFleet {
+            to_body: "tat".into(),
+            land_site: None,
+        };
+        s.handle_command(attack, &mut ui, &dir, "Result");
+        let pick = GcUiCommand::PickCard {
+            side: 0,
+            card_id: None,
+        };
+        assert_eq!(
+            s.handle_command(pick, &mut ui, &dir, "Result"),
+            GcCommandResult::LaunchBattle
+        );
+        s.apply_battle_outcome(1, &mut ui, &dir).unwrap();
+        assert_eq!(ui.screen, GcScreen::BattleResult);
+        let before = s.state.as_ref().unwrap();
+        assert!(before.pending.is_none() && before.winner.is_none());
+        assert_eq!(
+            before.sides[before.active_side as usize].controller,
+            galactic::SideController::Ai
+        );
+
+        // With playback off, both paths should reach the next decision immediately.
+        let mut loaded = started("Reload");
+        let mut loaded_ui = GcUiState::default();
+        let load = GcUiCommand::LoadGame {
+            save_id: "cw_rep_auto".into(),
+        };
+        let result = loaded.handle_command(load, &mut loaded_ui, &dir, "Result");
+        assert_ne!(loaded.state, s.state, "the AI must take its turn");
+        let continued = s.handle_command(GcUiCommand::ContinueAfterResult, &mut ui, &dir, "Result");
+        assert_eq!(result, continued);
+        assert_eq!(loaded_ui.screen, ui.screen);
+        assert_eq!(loaded.state, s.state);
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
+
+    #[test]
+    fn loading_during_an_ai_turn_discards_the_previous_map() {
+        let tmp = std::env::temp_dir().join(format!("openbf_gc_resume_{}", std::process::id()));
+        let dir = saves_dir(&tmp, "Resume");
+        let mut s = started("Resume");
+        let mut ui = GcUiState::default();
+        s.show_ai_turns = true;
+        let saved = s.state.clone();
+        let id = "First".to_owned();
+        s.handle_command(
+            GcUiCommand::SaveGame {
+                save_id: Some(id.clone()),
+            },
+            &mut ui,
+            &dir,
+            "Resume",
+        );
+        s.handle_command(GcUiCommand::SkipTurn, &mut ui, &dir, "Resume");
+        assert!(ui.replaying);
+        ui.set_screen(GcScreen::Saves);
+        s.handle_command(GcUiCommand::LoadGame { save_id: id }, &mut ui, &dir, "Resume");
+        assert!(!ui.replaying && ui.can_act);
+        assert_eq!(s.shown_state(), saved.as_ref());
+        assert!(s.replay.is_none());
+        std::fs::remove_dir_all(tmp).unwrap();
+    }
+
     /// Ending the turn against the AI shows its turn on the map: the player
     /// cannot act, Accept hurries it, and afterwards the map is the campaign.
     #[test]

@@ -661,6 +661,7 @@ impl BoltVis {
         (drawn_from_the_gun(u)
             || ((u.mount.is_some() || u.eye_view()) && self.fire_point(unit_index).is_some()))
             && !sim.is_item_gun(weapon_class)
+            && !sim.tracks_infantry(sim.handle(unit_index as usize))
     }
 
     /// Upload the glow and every bolt sheet `walk`'s weapons can fire (card

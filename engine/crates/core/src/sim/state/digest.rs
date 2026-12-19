@@ -77,6 +77,7 @@ impl Sim {
             // Issue #171: every LAN peer sets it in `install_humans`; what
             // it decides reaches `Sim::hash` through the team rows.
             netplay_rows: _,
+            tracked_infantry: _,
             rng: _,
             lcg: _,
             melee_lcg: _,

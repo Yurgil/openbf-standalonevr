@@ -1,10 +1,11 @@
 //! OpenXR session, frame pacing, and extension presentation hooks.
 
-use crate::actions::{Actions, Input, Pose};
+use crate::actions::{Actions, Input};
 use crate::gesture::{GrenadeGesture, SaberSamples};
 use crate::graphics::{self, Surface};
 use crate::panel::{MenuCursor, Placement};
 use crate::rig;
+use crate::tracking::Pose;
 use anyhow::{bail, Context, Result};
 use core::sim::{PadState, TrackedCombat, TrackedHand, TrackedShot};
 use extensions::runtime::{
@@ -90,8 +91,8 @@ pub(crate) struct Runtime {
 }
 
 impl Runtime {
-    pub fn new() -> Result<Self> {
-        let entry = load_entry()?;
+    pub fn new(loader: Option<std::ffi::OsString>) -> Result<Self> {
+        let entry = load_entry(loader)?;
         let available = entry
             .enumerate_extensions()
             .context("find the active OpenXR runtime")?;
@@ -100,25 +101,12 @@ impl Runtime {
         }
         let mut extensions = xr::ExtensionSet::default();
         extensions.khr_vulkan_enable2 = true;
-        let instance = entry.create_instance(
-            &xr::ApplicationInfo {
-                application_name: "openbf",
-                engine_name: "openbf",
-                ..Default::default()
-            },
-            &extensions,
-            &[],
-            &(),
-        )?;
-        let system = instance
-            .system(xr::FormFactor::HEAD_MOUNTED_DISPLAY)
-            .context("find an OpenXR headset; start the runtime and connect the headset")?;
-        if !instance
-            .enumerate_environment_blend_modes(system, STEREO)?
-            .contains(&OPAQUE)
-        {
-            bail!("the OpenXR headset does not offer opaque stereo presentation");
-        }
+        let app_info = xr::ApplicationInfo {
+            application_name: "openbf",
+            engine_name: "openbf",
+            ..Default::default()
+        };
+        let (instance, system) = graphics::headset(&entry, &(), &app_info, &extensions)?;
         Ok(Self { instance, system })
     }
 
@@ -143,8 +131,8 @@ impl EarlyDisplayContext for Runtime {
     }
 }
 
-fn load_entry() -> Result<xr::Entry> {
-    if let Some(path) = std::env::var_os("OPENBF_XR_LOADER") {
+fn load_entry(loader: Option<std::ffi::OsString>) -> Result<xr::Entry> {
+    if let Some(path) = loader {
         let path = std::path::Path::new(&path);
         // OPENBF_XR_LOADER is an explicit override for a trusted loader library.
         return unsafe { xr::Entry::load_from(path, &()) }
@@ -152,7 +140,7 @@ fn load_entry() -> Result<xr::Entry> {
     }
     #[cfg(windows)]
     return xr::Entry::linked(&()).context("initialize the bundled OpenXR loader");
-    #[cfg(target_os = "linux")]
+    #[cfg(not(windows))]
     unsafe {
         xr::Entry::load(&())
             .context("load the system OpenXR loader (or set OPENBF_XR_LOADER to its absolute path)")
@@ -764,11 +752,8 @@ impl ActiveDisplayExtension for Vr {
         pad: PadState,
     ) -> PadState {
         if let Some((frame, stick)) = self.frame.as_ref().and_then(|frame| {
-            (frame.stereo
-                && self.focused
-                && pad.tracked_combat.is_some()
-                && self.is_infantry(sim))
-            .then_some((frame, frame.input.movement?))
+            (frame.stereo && self.focused && pad.tracked_combat.is_some() && self.is_infantry(sim))
+                .then_some((frame, frame.input.movement?))
         }) {
             self.rig.sprint_pad(sim, frame.head, stick, latch, pad)
         } else {
@@ -1001,7 +986,8 @@ mod tests {
         assert!(!stereo_other.back);
         assert!(!stereo_other.east);
 
-        let flat_reload = menu_buttons_for_frame(false, buttons::RELOAD | buttons::SWITCH_WEAPON, true);
+        let flat_reload =
+            menu_buttons_for_frame(false, buttons::RELOAD | buttons::SWITCH_WEAPON, true);
         assert!(flat_reload.confirm);
         assert!(flat_reload.back);
         assert!(flat_reload.east);

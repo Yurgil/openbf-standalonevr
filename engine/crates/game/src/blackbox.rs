@@ -2427,6 +2427,7 @@ mod tests {
             weapon_class: 0,
             origin: glam::Vec3::ZERO,
             dir: glam::Vec3::Z,
+            trigger: None,
         };
         w.sim.events = vec![
             shot(me),

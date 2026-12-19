@@ -14,6 +14,7 @@ impl Fx {
                 weapon_class,
                 origin,
                 dir,
+                ..
             } = e
             else {
                 continue;

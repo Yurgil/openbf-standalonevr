@@ -74,7 +74,7 @@ impl App {
 
 /// Write the campaign as `name`. A save written over under a new name is
 /// renamed: the old file goes once the new one is written.
-fn save_named(
+pub(super) fn save_named(
     gc: &mut GcSession,
     ui: &mut GcUiState,
     save_dir: &Path,
@@ -83,12 +83,28 @@ fn save_named(
     name: &str,
 ) {
     let id = file_safe(name);
+    if id.is_empty() {
+        ui.status_message = Some("Enter a save name".into());
+        return;
+    }
+    // Only the slot the player explicitly chose may be overwritten.
+    if replace.as_deref() != Some(&id)
+        && (save_dir.join(format!("{id}.gcs")).exists()
+            || ui.saves.iter().any(|s| s.id.eq_ignore_ascii_case(&id)))
+    {
+        ui.status_message = Some(format!("A save named {id} already exists"));
+        return;
+    }
     let save = GcUiCommand::SaveGame {
         save_id: Some(id.clone()),
     };
+    let previous = gc.save_id.take();
     gc.handle_command(save, ui, save_dir, owner);
-    let saved = gc.save_id.as_deref() == Some(id.as_str());
-    if let Some(old) = replace.filter(|old| saved && *old != id) {
+    if gc.save_id.is_none() {
+        gc.save_id = previous;
+        return;
+    }
+    if let Some(old) = replace.filter(|old| *old != id) {
         gc.handle_command(
             GcUiCommand::DeleteSave { save_id: old },
             ui,
@@ -103,6 +119,10 @@ fn save_named(
 fn rename_save(gc: &mut GcSession, ui: &mut GcUiState, save_dir: &Path, old: &str, name: &str) {
     let id = file_safe(name);
     let path = |id: &str| save_dir.join(format!("{id}.gcs"));
+    if id.is_empty() {
+        ui.status_message = Some("Enter a save name".into());
+        return;
+    }
     if id == old {
         return;
     }
@@ -183,6 +203,14 @@ mod tests {
         save_named(&mut gc, &mut ui, &dir, "P1", None, "Bespin");
         let held = std::fs::read(dir.join("Endor_2.gcs")).unwrap();
         ui.set_screen(GcScreen::Saves);
+        for name in ["Bespin", "bespin", "..."] {
+            save_named(&mut gc, &mut ui, &dir, "P1", Some("Endor_2".into()), name);
+            assert_eq!(ui.screen, GcScreen::Saves);
+            assert!(ui.status_message.is_some());
+            assert!(file("Endor_2") && file("Bespin") && !file(""));
+        }
+        rename_save(&mut gc, &mut ui, &dir, "Endor_2", "...");
+        assert!(file("Endor_2") && !file(""));
         rename_save(&mut gc, &mut ui, &dir, "Endor_2", "Kamino");
         assert!(file("Kamino") && !file("Endor_2"));
         assert_eq!(std::fs::read(dir.join("Kamino.gcs")).unwrap(), held);
@@ -190,7 +218,11 @@ mod tests {
         assert_eq!(gc.save_id.as_deref(), Some("Bespin"));
         rename_save(&mut gc, &mut ui, &dir, "Kamino", "bespin");
         assert!(file("Kamino"));
-        assert!(ui.status_message.as_deref().unwrap().contains("already exists"));
+        assert!(ui
+            .status_message
+            .as_deref()
+            .unwrap()
+            .contains("already exists"));
         // Renaming the campaign's own save follows it.
         rename_save(&mut gc, &mut ui, &dir, "Bespin", "Yavin");
         assert_eq!(gc.save_id.as_deref(), Some("Yavin"));

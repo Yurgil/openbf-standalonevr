@@ -94,6 +94,7 @@ pub(super) fn camera_from_instance(rotation: [[f32; 3]; 3], translation: [f32; 3
         fov_y: PS2_GAL_FOV_Y_RAD,
         near: 0.1,
         far: 2000.0,
+        frustum_tangents: None,
     }
 }
 
