@@ -33,7 +33,7 @@ use std::sync::OnceLock;
 
 /// The debug flags: how many people and whether the keyboard and mouse play.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::windowed) struct Config {
+pub(super) struct Config {
     pub players: usize,
     pub keyboard: bool,
 }
@@ -51,7 +51,7 @@ fn config() -> Option<Config> {
 }
 
 /// What one player's pad needs between frames (the fields that are single on `App`).
-pub(in crate::windowed) struct PlayerInput {
+pub(super) struct PlayerInput {
     gameplay_stick: GameplayStick<gilrs::GamepadId>,
     stick_range: input::StickRange,
     sprint_latch: input::SprintLatch,
@@ -69,7 +69,7 @@ pub(in crate::windowed) struct PlayerInput {
 }
 
 impl PlayerInput {
-    pub(in crate::windowed) fn new(viewpoint: game::viewpoint::Viewpoint) -> Self {
+    pub(super) fn new(viewpoint: game::viewpoint::Viewpoint) -> Self {
         PlayerInput {
             gameplay_stick: GameplayStick::default(),
             stick_range: input::StickRange::default(),
@@ -85,18 +85,18 @@ impl PlayerInput {
     }
 
     /// Issue #194 (B10): this player's viewpoint, set from their profile by a Game Menu row.
-    pub(in crate::windowed) fn set_viewpoint(&mut self, v: game::viewpoint::Viewpoint) {
+    pub(super) fn set_viewpoint(&mut self, v: game::viewpoint::Viewpoint) {
         self.viewpoint = v;
     }
 
     /// The viewpoint stamped on this player's pad.
-    pub(in crate::windowed) fn viewpoint(&self) -> game::viewpoint::Viewpoint {
+    pub(super) fn viewpoint(&self) -> game::viewpoint::Viewpoint {
         self.viewpoint
     }
 
     /// Issue #194 (B10): this player's profile layouts changed; the next sample rebuilds the
     /// pad table from them.
-    pub(in crate::windowed) fn relayout(&mut self) {
+    pub(super) fn relayout(&mut self) {
         self.pad_stale = true;
     }
 
@@ -124,7 +124,7 @@ impl PlayerInput {
 }
 
 /// The split match's state on the `App`.
-pub(in crate::windowed) struct SplitState {
+pub(super) struct SplitState {
     pub seats: game::local_seats::Seats<gilrs::GamepadId>,
     pub inputs: Vec<PlayerInput>,
     /// This frame's finished pad of each player, by local index.
@@ -161,7 +161,7 @@ pub(in crate::windowed) struct SplitState {
 /// (South) takes the seat shown, each on the press. A second identical pad that comes back while
 /// the question is open joins it ([`PadPick::join`]), so either holder can answer and nobody is
 /// left pressing a d-pad that does nothing. The waiting cells say it ([`pick_line`]).
-pub(in crate::windowed) struct PadPick<Id> {
+pub(super) struct PadPick<Id> {
     /// The question; its `pad` is the pad that opened it (whose model the lines name).
     pub choice: game::local_seats::SeatChoice<Id>,
     /// Every pad that may answer, with its pick buttons held last frame.
@@ -169,9 +169,9 @@ pub(in crate::windowed) struct PadPick<Id> {
 }
 
 /// [`PadPick`]'s buttons as bits.
-pub(in crate::windowed) const PICK_LEFT: u8 = 1;
-pub(in crate::windowed) const PICK_RIGHT: u8 = 2;
-pub(in crate::windowed) const PICK_TAKE: u8 = 4;
+pub(super) const PICK_LEFT: u8 = 1;
+pub(super) const PICK_RIGHT: u8 = 2;
+pub(super) const PICK_TAKE: u8 = 4;
 
 impl<Id: Copy + PartialEq> PadPick<Id> {
     /// A pick opened by a press whose buttons (`held`) are still down: none of them counts until
@@ -272,7 +272,7 @@ impl<Id: Copy + PartialEq> PadPick<Id> {
 /// player `i`'s own icon choice ([`seat_settings`]: `host` for the first player, their seat's
 /// profile otherwise; `fallback` without the pad). `None` for anyone else (their notice keeps
 /// its own line). By field, as the window's overlay pass borrows the `App`.
-pub(in crate::windowed) fn pick_line(
+pub(super) fn pick_line(
     split: Option<&SplitState>,
     gilrs: Option<&gilrs::Gilrs>,
     host: &game::profile::Profile,
@@ -398,7 +398,7 @@ impl SplitState {
 /// The pad the keyboard and mouse fed this frame, which `Kbm::consumed` takes back: the
 /// keyboard player's own (`pads` by local player, `pad0` the first player's finished pad);
 /// neutral when no seat holds the keyboard.
-pub(in crate::windowed) fn keyboard_pad(
+pub(super) fn keyboard_pad(
     keyboard: Option<usize>,
     pads: &[PadState],
     pad0: PadState,
@@ -412,7 +412,7 @@ pub(in crate::windowed) fn keyboard_pad(
 
 /// How many people a split battle seats: the Players screen's party (two or more), else the
 /// `--local-players` flag, else 0 (one player).
-pub(in crate::windowed) fn wanted_players(party: Option<&Party>) -> usize {
+pub(super) fn wanted_players(party: Option<&Party>) -> usize {
     match party.filter(|p| p.count() >= 2) {
         Some(p) => p.count(),
         None => config().map_or(0, |c| c.players),
@@ -420,7 +420,7 @@ pub(in crate::windowed) fn wanted_players(party: Option<&Party>) -> usize {
 }
 
 /// The Players screen's seats, by gamepad id.
-pub(in crate::windowed) type Party = input::owners::PadOwners<gilrs::GamepadId>;
+pub(super) type Party = input::owners::PadOwners<gilrs::GamepadId>;
 
 /// Seat the local players on a freshly built walk and open their spawn screens: the Players
 /// screen's `party` when one is given (two or more seated), else the developer flag. `None` when
@@ -430,7 +430,7 @@ pub(in crate::windowed) type Party = input::owners::PadOwners<gilrs::GamepadId>;
 /// here: the session gave this machine's further players their slots and the round's bundles
 /// seat them (`WalkSim::adopt_local`, `Peer::round_built`). Only the Players screen's party
 /// splits a LAN round (the developer flag never does), one view per walk local.
-pub(in crate::windowed) fn seat(
+pub(super) fn seat(
     walk: &mut game::walk::WalkSim,
     mission: Option<&game::mission::MissionDef>,
     lan: Option<&[usize]>,
@@ -499,7 +499,7 @@ pub(in crate::windowed) fn seat(
 /// whatever the order, so each view keeps its own pad. The party's other seats (a seat the host
 /// refused, or one with no profile) hold nothing here; their pads are kept on `left_out` so they
 /// never take a waiting player's seat. `None` with one local.
-pub(in crate::windowed) fn seat_lan(
+pub(super) fn seat_lan(
     walk: &mut game::walk::WalkSim,
     lan_seats: &[usize],
     viewpoint: game::viewpoint::Viewpoint,
@@ -540,7 +540,7 @@ pub(in crate::windowed) fn seat_lan(
 
 /// The pads of the party's seats that are not among `lan_seats` (issue #194 B20): seated on the
 /// Players screen, left out of the LAN round.
-pub(in crate::windowed) fn left_out_pads<Id: Copy + PartialEq>(
+pub(super) fn left_out_pads<Id: Copy + PartialEq>(
     party: &input::owners::PadOwners<Id>,
     lan_seats: &[usize],
 ) -> Vec<Id> {
@@ -552,7 +552,7 @@ pub(in crate::windowed) fn left_out_pads<Id: Copy + PartialEq>(
 
 /// The cells of `n` local players in a `w` x `h` window under the host profile's Splitscreen
 /// options (`split_layout::arranged`), `seat_of` giving each local player's seat number.
-pub(in crate::windowed) fn split_cells_for(
+pub(super) fn split_cells_for(
     options: &game::profile::SplitscreenSettings,
     n: usize,
     w: u32,
@@ -567,7 +567,7 @@ pub(in crate::windowed) fn split_cells_for(
 /// Issue #194 B20: each walk local's Players-screen seat in a LAN round, from the session's
 /// locals (local 0 is this machine's first player: the lowest seated seat no further player
 /// holds).
-pub(in crate::windowed) fn lan_seats_of(
+pub(super) fn lan_seats_of(
     locals: &[super::lan::LanLocal],
     party: Option<&Party>,
     walk: &game::walk::WalkSim,
@@ -595,7 +595,7 @@ pub(in crate::windowed) fn lan_seats_of(
 /// Each walk local's seat number for the round's record and career flush: the split state's,
 /// else a LAN round's session seats ([`lan_seats_of`]: the further players' lent profiles are
 /// their own even with one view), else the local index itself.
-pub(in crate::windowed) fn round_seat_numbers(
+pub(super) fn round_seat_numbers(
     split: Option<&SplitState>,
     netplay: Option<&super::lan::NetplaySession>,
     party: Option<&Party>,
@@ -609,7 +609,7 @@ pub(in crate::windowed) fn round_seat_numbers(
 
 /// Each of `n` local players' Players-screen seat numbers, snapshotted (the split state may be
 /// gone by the time a round is recorded); the local index itself when not split.
-pub(in crate::windowed) fn seat_numbers(split: Option<&SplitState>, n: usize) -> Vec<usize> {
+pub(super) fn seat_numbers(split: Option<&SplitState>, n: usize) -> Vec<usize> {
     match split {
         Some(s) => (0..n).map(|k| s.seats.seat_number(k)).collect(),
         None => (0..n).collect(),
@@ -619,7 +619,7 @@ pub(in crate::windowed) fn seat_numbers(split: Option<&SplitState>, n: usize) ->
 /// The settings local player `i` plays with (issue #194, `SPLITSCREEN.md` 18.1 item 6): their own
 /// seat's profile (`App.split_profiles`), else the host's (`App.profile`: the first player, and a
 /// seat with no profile, as the developer flag's).
-pub(in crate::windowed) fn seat_settings<'a, Id: Copy + PartialEq>(
+pub(super) fn seat_settings<'a, Id: Copy + PartialEq>(
     host: &'a game::profile::Profile,
     profiles: &'a [Option<game::profile::Profile>; 4],
     seats: &game::local_seats::Seats<Id>,
@@ -637,7 +637,7 @@ pub(in crate::windowed) fn seat_settings<'a, Id: Copy + PartialEq>(
 /// otherwise) and saved, as the single player's toggle is: the Game Menu's Viewpoint row and
 /// their next round then agree with what they see. A seat with no profile keeps it for the
 /// round only (its `SplitInput`).
-pub(in crate::windowed) fn keep_viewpoint<Id: Copy + PartialEq>(
+pub(super) fn keep_viewpoint<Id: Copy + PartialEq>(
     host: &mut game::profile::Profile,
     seat_profiles: &mut [Option<game::profile::Profile>; 4],
     seats: &game::local_seats::Seats<Id>,
@@ -658,7 +658,7 @@ pub(in crate::windowed) fn keep_viewpoint<Id: Copy + PartialEq>(
 /// Issue #194 (B10): the seat whose profile local player `i` keeps their settings in: 0 (the
 /// host's, `App.profile`) for the first player whichever Players-screen seat they sit in
 /// (`Seats::from_owners` closes up empty seats), else their own seat number.
-pub(in crate::windowed) fn profile_seat<Id: Copy + PartialEq>(
+pub(super) fn profile_seat<Id: Copy + PartialEq>(
     seats: &game::local_seats::Seats<Id>,
     i: usize,
 ) -> usize {
@@ -672,7 +672,7 @@ pub(in crate::windowed) fn profile_seat<Id: Copy + PartialEq>(
 /// player's own icon choice (`input_icons`, a Player-scoped setting) on their own pad's family
 /// (`family(i)` for local `i`; `fallback` without a pad). The editor shows pad buttons, so the
 /// keyboard player's are named for a pad too. `None` when no local player sits on `seat`.
-pub(in crate::windowed) fn seat_icon_set<Id: Copy + PartialEq>(
+pub(super) fn seat_icon_set<Id: Copy + PartialEq>(
     host: &game::profile::Profile,
     profiles: &[Option<game::profile::Profile>; 4],
     seats: &game::local_seats::Seats<Id>,
@@ -689,7 +689,7 @@ pub(in crate::windowed) fn seat_icon_set<Id: Copy + PartialEq>(
 /// Issue #194 (B10): the Controls editor for the Game Menu's opener `owner` (`None`: not split),
 /// on their own profile's layouts and writing back to it ([`profile_seat`]). `None` when the
 /// opener's seat has no profile (the developer flag): nothing could keep the edit.
-pub(in crate::windowed) fn controls_for(
+pub(super) fn controls_for(
     host: &game::profile::Profile,
     profiles: &[Option<game::profile::Profile>; 4],
     split: Option<&SplitState>,
@@ -709,12 +709,12 @@ pub(in crate::windowed) fn controls_for(
 }
 
 /// The line the feed shows when a seat with no profile asks for the Controls editor.
-pub(in crate::windowed) const NO_PROFILE_BINDINGS: &str =
+pub(super) const NO_PROFILE_BINDINGS: &str =
     "This player has no profile: their bindings can't be changed";
 
 /// [`App::keyboard_settings`] from the fields it reads, for a caller that holds other fields of
 /// the App mutably (the Game Menu's actions, while the walk is borrowed).
-pub(in crate::windowed) fn keyboard_settings_of<'a, Id: Copy + PartialEq>(
+pub(super) fn keyboard_settings_of<'a, Id: Copy + PartialEq>(
     host: &'a game::profile::Profile,
     profiles: &'a [Option<game::profile::Profile>; 4],
     seats: Option<&game::local_seats::Seats<Id>>,
@@ -728,7 +728,7 @@ pub(in crate::windowed) fn keyboard_settings_of<'a, Id: Copy + PartialEq>(
 /// What a player after the first needs to rumble their own pad: the first player's is on the tick
 /// hook.
 #[derive(Default)]
-pub(in crate::windowed) struct ExtraRumble {
+pub(super) struct ExtraRumble {
     feedback: game::rumble::TickFeedback,
     previous_mount: Option<core::vehicle::Mount>,
     effect: Option<gilrs::ff::Effect>,
@@ -749,13 +749,17 @@ impl ExtraRumble {
         let unit = walk.local_unit(k);
         let (strength, on_fire) = rumble;
         if strength > 0.0 {
-            let pulse = self
-                .feedback
-                .pulse(&walk.sim, unit, self.previous_mount, on_fire);
+            let pulse = self.feedback.pulse(
+                &walk.sim,
+                unit,
+                self.previous_mount,
+                on_fire,
+                Default::default(),
+            );
             if let (Some(pulse), Some(Some(id)), Some(g)) =
                 (pulse, ids.get(k), hook.gilrs.as_deref_mut())
             {
-                self.effect = input::rumble(g, *id, pulse, strength);
+                self.effect = input::rumble(g, *id, pulse.pulse, strength);
             }
         }
         self.previous_mount = walk.sim.unit(unit).and_then(|u| u.mount);
@@ -765,7 +769,7 @@ impl ExtraRumble {
 /// One message feed for each of `players` after the first ([`wanted_players`]). Each is ticked
 /// for its player's unit so their view shows their own messages; none of them is ever passed to
 /// the scoring paths (`netplay::score`, `heroes::tick`): the round's one feed scores.
-pub(in crate::windowed) fn extra_feeds(
+pub(super) fn extra_feeds(
     assets_dir: &std::path::Path,
     source_game: &str,
     walk: &game::walk::WalkSim,
@@ -782,7 +786,7 @@ pub(in crate::windowed) fn extra_feeds(
 /// their own seat profile (`App.split_profiles`, issue #194 B4), each filtered as a single
 /// player's name is (`single_player_name`); a seat with no profile, or a name the filter
 /// refuses, is "Player N".
-pub(in crate::windowed) fn seat_name(
+pub(super) fn seat_name(
     i: usize,
     host: &str,
     profiles: &[Option<game::profile::Profile>; 4],
@@ -803,7 +807,7 @@ pub(in crate::windowed) fn seat_name(
 /// `WalkSim::local_slot_of(k)`), for `App.names`: a battle that closed a free seat between its
 /// players still calls each of them by their own profile, or by the number they had on the
 /// Players screen.
-pub(in crate::windowed) fn battle_names<Id: Copy + PartialEq>(
+pub(super) fn battle_names<Id: Copy + PartialEq>(
     seats: &game::local_seats::Seats<Id>,
     slots: &[u8],
     host: &str,
@@ -821,7 +825,7 @@ pub(in crate::windowed) fn battle_names<Id: Copy + PartialEq>(
 /// local player 0 always plays on the host's profile (its settings and career, as
 /// [`seat_settings`]), so on a seat other than P1 it is "Player N" by seat number rather than
 /// that seat's profile name.
-pub(in crate::windowed) fn local_name<Id: Copy + PartialEq>(
+pub(super) fn local_name<Id: Copy + PartialEq>(
     seats: &game::local_seats::Seats<Id>,
     k: usize,
     host: &str,
@@ -839,7 +843,7 @@ pub(in crate::windowed) fn local_name<Id: Copy + PartialEq>(
 /// earlier views too before the frame's next `TickState` takes the new counts as seen. `feed`
 /// and `seen0` are the first player's; `feeds[k - 1]` and `views_seen[k - 1]` player `k`'s. A
 /// suspended player's feed is skipped, as its tick is. Noting twice never repeats a line.
-pub(in crate::windowed) fn note_split_medals(
+pub(super) fn note_split_medals(
     walk: &game::walk::WalkSim,
     feed: &mut game::event_feed::EventFeed,
     seen0: &mut std::collections::BTreeMap<u8, core::sim::MedalCounts>,
@@ -890,14 +894,14 @@ pub(crate) fn further_view_models(
 /// shared and its result the first player's (`WalkSim::follow_round_end`), so view `w` (inside
 /// `with_local`) takes VICTORY or DEFEAT from its own player's side. The round-end music and
 /// announcer stay the first player's: the speakers are shared.
-pub(in crate::windowed) fn own_banner(w: &game::walk::WalkSim, end: &mut ui::hud::RoundEndModel) {
+pub(super) fn own_banner(w: &game::walk::WalkSim, end: &mut ui::hud::RoundEndModel) {
     if let Some(outcome) = w.sim.outcome {
         end.result = game::round_end::result_for(outcome, w.viewer_team()).banner();
     }
 }
 
 /// What a player's cell shows while their controller is gone ([`game::split_ui::lost_notice`]).
-pub(in crate::windowed) use game::split_ui::lost_notice;
+pub(super) use game::split_ui::lost_notice;
 
 /// A pad that is being used on purpose: a button down, or a stick or trigger well past rest.
 fn pad_wants_in(pad: &gilrs::Gamepad<'_>) -> bool {
@@ -932,14 +936,14 @@ fn pad_wants_in(pad: &gilrs::Gamepad<'_>) -> bool {
 }
 
 /// The feed line when a split battle could seat only its first player (integration finding).
-pub(in crate::windowed) const SEAT_FAILED: &str =
+pub(super) const SEAT_FAILED: &str =
     "Splitscreen: only one player could be seated on this map";
 
 impl App {
     /// After [`seat`]: split was asked for (the Players screen's seats or the developer flag)
     /// but no second player could be seated, so the battle plays one view. Say so in the feed,
     /// not only on stderr.
-    pub(in crate::windowed) fn say_split_seat_failed(&mut self, walk: &game::walk::WalkSim) {
+    pub(super) fn say_split_seat_failed(&mut self, walk: &game::walk::WalkSim) {
         // A LAN round (issue #194 B20): a Players-screen seat the session left out (the host
         // refused it, or it has no profile) has no cell; the battle says so, not only the lobby.
         if let (Some(party), Some(lan)) = (self.split_party.as_ref(), self.lan_split_seats(walk)) {
@@ -971,7 +975,7 @@ impl App {
     /// profiles, keyed by each one's sim slot ([`battle_names`]); replaces the single player's
     /// slot-0 profile name, which belongs to seat P1 only. Every feed follows
     /// ([`App::feed_names`]).
-    pub(in crate::windowed) fn name_split_players(&mut self, walk: &game::walk::WalkSim) {
+    pub(super) fn name_split_players(&mut self, walk: &game::walk::WalkSim) {
         // A LAN round names every human from the session (`lan::net_names_to_feed`), this
         // machine's players included (issue #194 B20).
         if let Some(s) = self.split.as_ref().filter(|_| self.netplay.is_none()) {
@@ -987,7 +991,7 @@ impl App {
 
     /// Copy `App.names` into the round's feed and every split feed when its generation moved
     /// since the last copy (or the feeds are new). Each feed's own name map is its cache.
-    pub(in crate::windowed) fn feed_names(&mut self) {
+    pub(super) fn feed_names(&mut self) {
         let generation = self.names.generation();
         if self.names_fed == Some(generation) {
             return;
@@ -1006,7 +1010,7 @@ impl App {
     /// opening medals read again under that player (`EventFeed::set_opening_medals`); each
     /// player's viewpoint, and the keyboard player's mouse and keys, from their own profile. A
     /// seat with no profile (the developer flag) keeps the host's settings and no career.
-    pub(in crate::windowed) fn install_seat_profiles(&mut self, walk: &mut game::walk::WalkSim) {
+    pub(super) fn install_seat_profiles(&mut self, walk: &mut game::walk::WalkSim) {
         let lan = self.netplay.is_some();
         let Some(split) = self.split.as_mut() else {
             return;
@@ -1050,7 +1054,7 @@ impl App {
 
     /// The settings the keyboard and mouse play with: the keyboard player's own profile's when
     /// split ([`seat_settings`]), else the host's.
-    pub(in crate::windowed) fn keyboard_settings(&self) -> &game::profile::Settings {
+    pub(super) fn keyboard_settings(&self) -> &game::profile::Settings {
         keyboard_settings_of(
             &self.profile,
             &self.split_profiles,
@@ -1060,7 +1064,7 @@ impl App {
 
     /// The local player who holds the keyboard and mouse: their seat when split, else the
     /// first player (0 too when no seat holds it; its input is dropped then).
-    pub(in crate::windowed) fn keyboard_seat(&self) -> usize {
+    pub(super) fn keyboard_seat(&self) -> usize {
         match self.split.as_ref() {
             Some(s) if self.split_on() => s.seats.keyboard_player().unwrap_or(0),
             _ => 0,
@@ -1069,7 +1073,7 @@ impl App {
 
     /// Split with the Game Menu open by a known player: `Some(their pad)` (`Some(None)` when they
     /// play on the keyboard or their pad is gone), else `None` (any pad drives the menus).
-    pub(in crate::windowed) fn pause_owner_pad(&self) -> Option<Option<gilrs::GamepadId>> {
+    pub(super) fn pause_owner_pad(&self) -> Option<Option<gilrs::GamepadId>> {
         let owner = self
             .pause_owner
             .filter(|_| self.paused && self.split_on())?;
@@ -1083,7 +1087,7 @@ impl App {
     /// its opener (the round runs on under it, so every other cell keeps its HUD, tags and
     /// notices, and the mouse keeps aiming for a keyboard player who did not open it). `None`
     /// out of one: an offline split menu covers the whole window and freezes everyone.
-    pub(in crate::windowed) fn lan_menu_view(&self) -> Option<usize> {
+    pub(super) fn lan_menu_view(&self) -> Option<usize> {
         if !(self.paused && self.netplay.is_some() && self.split_on()) {
             return None;
         }
@@ -1098,7 +1102,7 @@ impl App {
     /// A LAN split round's Game Menu opened by Esc with nobody on the keyboard (issue #194
     /// B20): only the keyboard drives it, and no pad player stands still for it (the round runs
     /// on under the menu, and the first player did not open it).
-    pub(in crate::windowed) fn lan_menu_by_free_keyboard(&self) -> bool {
+    pub(super) fn lan_menu_by_free_keyboard(&self) -> bool {
         self.netplay.is_some() && self.paused && matches!(self.pause_opened_by, Some((_, true)))
     }
 
@@ -1108,7 +1112,7 @@ impl App {
     /// under the menu, so there it is never passed on: it closes ([`lan_menu_closes`]; the
     /// opener's bot stands in, `lan_presence`), and an open Controls page goes with it,
     /// unsaved, as Back would leave it.
-    pub(in crate::windowed) fn settle_split_menu(
+    pub(super) fn settle_split_menu(
         &mut self,
         keyboard: Option<usize>,
         live: &[bool],
@@ -1132,7 +1136,7 @@ impl App {
     }
 
     /// Local player `i`'s own pad is seated and connected now.
-    pub(in crate::windowed) fn seat_pad_connected(&self, i: usize) -> bool {
+    pub(super) fn seat_pad_connected(&self, i: usize) -> bool {
         let Some(id) = self.split.as_ref().and_then(|s| s.seats.pad_of(i)) else {
             return false;
         };
@@ -1145,7 +1149,7 @@ impl App {
     /// whose profile the page edits (`Controls::seat`), whoever drives the menu now; `Some(None)`
     /// when they have no pad (the keyboard, or theirs is gone). `None` otherwise: the active pad
     /// captures, as it always did (issue #194 B10).
-    pub(in crate::windowed) fn controls_pad(&self) -> Option<Option<gilrs::GamepadId>> {
+    pub(super) fn controls_pad(&self) -> Option<Option<gilrs::GamepadId>> {
         let seat = self.controls.as_ref()?.seat;
         let s = self
             .split
@@ -1160,7 +1164,7 @@ impl App {
     /// seated player when nobody plays on it (`SPLITSCREEN.md` section 15). A menu the free
     /// keyboard opened (Esc with nobody on it) stays the keyboard's to move through and close,
     /// whichever pad drives it too once its first seat's pad has gone ([`menu_driver`]).
-    pub(in crate::windowed) fn pause_keyboard_drives(&self) -> bool {
+    pub(super) fn pause_keyboard_drives(&self) -> bool {
         match self.pause_owner.filter(|_| self.paused && self.split_on()) {
             Some(owner) => {
                 owner == self.keyboard_seat() || matches!(self.pause_opened_by, Some((_, true)))
@@ -1176,7 +1180,7 @@ impl App {
     /// A LAN split round with nobody on the keyboard: Esc opens nothing while any seated player
     /// still has their pad ([`lan_free_keyboard_opens`]), since the round runs on under the menu
     /// and it would cover a player who did not open it.
-    pub(in crate::windowed) fn pause_opener(&self, keyboard: bool) -> Option<usize> {
+    pub(super) fn pause_opener(&self, keyboard: bool) -> Option<usize> {
         let split = self.split.as_ref()?;
         if keyboard {
             if self.netplay.is_some()
@@ -1201,7 +1205,7 @@ impl App {
     /// Split: the icon set the Controls editor for Players-screen seat `seat` names pad buttons
     /// in ([`seat_icon_set`]). `None` out of a split battle: the host's choice on the device in
     /// use, as in single player.
-    pub(in crate::windowed) fn editor_icon_set(
+    pub(super) fn editor_icon_set(
         &self,
         seat: usize,
     ) -> Option<ui::input_icons::IconSet> {
@@ -1239,7 +1243,7 @@ impl App {
     /// Each local player's prompt icons: their own pad's (the profile's icon choice applied to
     /// their pad's family and the profile's pad bindings), the keyboard's for the keyboard player
     /// only. A player with no pad yet shows the pad family last in use.
-    pub(in crate::windowed) fn split_icons(&self) -> Vec<ui::input_icons::Icons> {
+    pub(super) fn split_icons(&self) -> Vec<ui::input_icons::Icons> {
         let Some(split) = self.split.as_ref() else {
             return Vec::new();
         };
@@ -1266,7 +1270,7 @@ impl App {
     /// Each local player's own menu edges this frame (issue #194 B9): their own pad's presses
     /// ([`pad_menu_bits`]), and the keyboard's menu keys for the keyboard player only. Empty when
     /// not split. Read after `menu_edges` pumped the pads this frame.
-    pub(in crate::windowed) fn seat_menu_edges(&mut self) -> Vec<u32> {
+    pub(super) fn seat_menu_edges(&mut self) -> Vec<u32> {
         let keys = self.key_menu_edges;
         let blocked = self.loading_pad_blocked;
         let stats = self
@@ -1302,7 +1306,7 @@ impl App {
     /// Step every local player's own scoreboard hold (issue #194 B9): their own pad's board
     /// button and Switch Weapon (`split.pads`, sampled this frame when `sampled`, else released),
     /// and the keyboard's board key for the keyboard player only.
-    pub(in crate::windowed) fn step_split_score_holds(&mut self, sampled: bool, dt: f32) {
+    pub(super) fn step_split_score_holds(&mut self, sampled: bool, dt: f32) {
         let key = self.kbm.scoreboard_held();
         let Some(split) = self.split.as_mut() else {
             return;
@@ -1327,13 +1331,13 @@ impl App {
     }
 
     /// Is this frame a split-screen one: the flag seated several people on the live walk.
-    pub(in crate::windowed) fn split_on(&self) -> bool {
+    pub(super) fn split_on(&self) -> bool {
         self.split.is_some() && self.walk.as_ref().is_some_and(|(w, _)| w.local_count() > 1)
     }
 
     /// Issue #194 B20: each walk local's Players-screen seat in a LAN round ([`lan_seats_of`]).
     /// `None` out of a LAN round.
-    pub(in crate::windowed) fn lan_split_seats(
+    pub(super) fn lan_split_seats(
         &self,
         walk: &game::walk::WalkSim,
     ) -> Option<Vec<usize>> {
@@ -1344,7 +1348,7 @@ impl App {
     /// The cells of this frame's views in the window, when split, by local player: the host
     /// profile's Splitscreen options (two-player split and each seat's place, `SPLITSCREEN.md`
     /// 18.1 item 4), read every frame, so a change re-lays out on the next one.
-    pub(in crate::windowed) fn split_cells(&self) -> Option<Vec<Cell>> {
+    pub(super) fn split_cells(&self) -> Option<Vec<Cell>> {
         if !self.split_on() {
             return None;
         }
@@ -1363,7 +1367,7 @@ impl App {
 
     /// Local player `i`'s name as the cells show it: `App.names` by their slot, else the
     /// Players screen's number, as `battle_names` would give.
-    pub(in crate::windowed) fn local_display_name(&self, i: usize) -> String {
+    pub(super) fn local_display_name(&self, i: usize) -> String {
         let slot = self
             .walk
             .as_ref()
@@ -1381,7 +1385,7 @@ impl App {
     /// the single-player filter, so one player reads the same across the menu and the feed.
     /// `None` (the row says "P#") where nothing better than the "Player N" fallback exists, as
     /// for local player 0 on a seat other than P1, who plays on the host profile there.
-    pub(in crate::windowed) fn split_seat_names<Id: Copy + PartialEq>(
+    pub(super) fn split_seat_names<Id: Copy + PartialEq>(
         &self,
         seats: &game::local_seats::Seats<Id>,
     ) -> [Option<String>; 4] {
@@ -1422,7 +1426,7 @@ impl App {
     /// A LAN round never pauses (the round and the other cells run on under the menu), so
     /// there the line claims no pause: "Han's menu (battle runs on)", or "Keyboard menu (battle
     /// runs on)" for the keyboard with nobody on it.
-    pub(in crate::windowed) fn paused_by_line(
+    pub(super) fn paused_by_line(
         &self,
         opener: Option<usize>,
         driver: Option<usize>,
@@ -1450,7 +1454,7 @@ impl App {
     /// Split, round-end stats up (issue #194): each cell whose player has left their own pages,
     /// with the line naming who the round still waits for (the players here who have not left;
     /// an away player is not waited for). `away[i]`: player `i` is away.
-    pub(in crate::windowed) fn split_waiting(
+    pub(super) fn split_waiting(
         &self,
         cells: &[Cell],
         away: &[bool],
@@ -1479,7 +1483,7 @@ impl App {
     }
 
     /// Per view: is that player away (their controller is gone)? Empty when not split.
-    pub(in crate::windowed) fn away_flags(&self) -> Vec<bool> {
+    pub(super) fn away_flags(&self) -> Vec<bool> {
         match (self.split_on(), &self.walk) {
             (true, Some((w, _))) => (0..w.local_count()).map(|i| w.is_suspended(i)).collect(),
             _ => Vec::new(),
@@ -1491,7 +1495,7 @@ impl App {
     /// resumes each player whose controller went or came back (`game::local_seats::Presence`).
     /// Run every split frame with the battle's pads ([`App::sample_split_pads`]) and also while
     /// the round's end is up, so a player who comes back during the stats gets their own pages.
-    pub(in crate::windowed) fn seat_split_pads(&mut self) {
+    pub(super) fn seat_split_pads(&mut self) {
         let Some(split) = self.split.as_mut() else {
             return;
         };
@@ -1606,7 +1610,7 @@ impl App {
     /// Sample every player's own pad for this frame into `split.pads` (and `split.looks`):
     /// pads join as they are used, a pad that went away leaves its player on a neutral pad.
     /// The first player's stick sample goes to the black box as the single player's does.
-    pub(in crate::windowed) fn sample_split_pads(&mut self) {
+    pub(super) fn sample_split_pads(&mut self) {
         self.seat_split_pads();
         let Some(split) = self.split.as_mut() else {
             return;
@@ -1771,7 +1775,7 @@ pub(crate) type ViewHud<'a> = &'a mut dyn FnMut(
 
 /// The lowest seat whose own pad's Start went down this frame: `pressed[i]` is seat `i`'s Start
 /// now, `prev` last frame's (updated here, so a held Start counts once).
-pub(in crate::windowed) fn seat_start_edge(
+pub(super) fn seat_start_edge(
     prev: &mut Vec<bool>,
     pressed: &[bool],
 ) -> Option<usize> {
@@ -1782,7 +1786,7 @@ pub(in crate::windowed) fn seat_start_edge(
 }
 
 /// The stats pages' presses in a frame's menu edge bits (`App::menu_edges`' layout).
-pub(in crate::windowed) fn stats_pad(edges: u32) -> ui::stats::Pad {
+pub(super) fn stats_pad(edges: u32) -> ui::stats::Pad {
     ui::stats::Pad {
         up: edges & 1 != 0,
         down: edges & 2 != 0,
@@ -1846,7 +1850,7 @@ fn pad_menu_bits(pad: &gilrs::Gamepad<'_>, prev: u32, stats: bool) -> u32 {
 /// seat an empty career. Tests only: the frame fills the pages in place
 /// ([`fill_split_stats_pages`]).
 #[cfg(test)]
-pub(in crate::windowed) fn split_stats_pages(
+pub(super) fn split_stats_pages(
     walk: &mut game::walk::WalkSim,
     feeds: &[game::event_feed::EventFeed],
     profiles: &[Option<game::profile::Profile>; 4],
@@ -1863,7 +1867,7 @@ pub(in crate::windowed) fn split_stats_pages(
 /// player stays; a player whose pad goes during the stats loses theirs (`SplitState::stats`:
 /// `None` while away), so [`game::round_end::RoundEnd::step_views`] no longer waits for them,
 /// and gets fresh ones when back.
-pub(in crate::windowed) fn fill_split_stats_pages(
+pub(super) fn fill_split_stats_pages(
     walk: &mut game::walk::WalkSim,
     feeds: &[game::event_feed::EventFeed],
     profiles: &[Option<game::profile::Profile>; 4],
@@ -1902,7 +1906,7 @@ pub(in crate::windowed) fn fill_split_stats_pages(
 /// round's end comes ahead of the popups: offline it holds the game as one
 /// (`App::round_end_held`), and must not lose its seating to that arm.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::windowed) enum FramePads {
+pub(super) enum FramePads {
     LanMenu,
     Paused,
     RoundEnd,
@@ -1913,7 +1917,7 @@ pub(in crate::windowed) enum FramePads {
 /// [`FramePads`] for this frame: `paused` (the Game Menu is up), `lan_split` (a LAN split
 /// round), `popup_up` (a popup or an offline round's end holds the game) and `round_over` (the
 /// round has its result).
-pub(in crate::windowed) fn frame_pads(
+pub(super) fn frame_pads(
     paused: bool,
     lan_split: bool,
     popup_up: bool,
@@ -1937,7 +1941,7 @@ pub(in crate::windowed) fn frame_pads(
 /// who came back, whose stick state the caller resets. The window runs it on frames whose pads
 /// it samples (and at the round's end), never under the Game Menu: there a lost pad only passes
 /// the menu on ([`menu_driver`]) and the player is suspended once the game resumes.
-pub(in crate::windowed) fn apply_presence<Id: Copy + PartialEq>(
+pub(super) fn apply_presence<Id: Copy + PartialEq>(
     seats: &game::local_seats::Seats<Id>,
     presence: &mut game::local_seats::Presence,
     away: &mut [Option<game::walk::Suspended>],
@@ -1989,7 +1993,7 @@ pub(in crate::windowed) fn apply_presence<Id: Copy + PartialEq>(
 /// a device (`keyboard` is the keyboard's seat, `connected(i)` says seat `i`'s pad is there),
 /// else the lowest seat with a connected pad, else the keyboard's seat (the keyboard counts as
 /// the lowest seated player when nobody plays on it). A menu is never left with no one.
-pub(in crate::windowed) fn menu_driver(
+pub(super) fn menu_driver(
     owner: usize,
     players: usize,
     keyboard: Option<usize>,
@@ -2007,7 +2011,7 @@ pub(in crate::windowed) fn menu_driver(
 /// profile its rows edit. The lowest of `players` seats whose own pad is connected now
 /// (`connected(i)`), else the lowest seat not away (`away[i]`, the walk's suspended players),
 /// else the first seat: never a player who has gone while one is still here.
-pub(in crate::windowed) fn free_keyboard_opener(
+pub(super) fn free_keyboard_opener(
     players: usize,
     connected: impl Fn(usize) -> bool,
     away: &[bool],
@@ -2022,7 +2026,7 @@ pub(in crate::windowed) fn free_keyboard_opener(
 /// player has their pad (`connected(i)`, for each of `players`): the round runs on under a LAN
 /// menu, so one opened by the free keyboard would cover a player who is still playing and whom
 /// no pad could close it for. With every pad gone the keyboard is the only way out.
-pub(in crate::windowed) fn lan_free_keyboard_opens(
+pub(super) fn lan_free_keyboard_opens(
     players: usize,
     connected: impl Fn(usize) -> bool,
 ) -> bool {
@@ -2034,7 +2038,7 @@ pub(in crate::windowed) fn lan_free_keyboard_opens(
 /// live round while they steer someone else's menu, [`menu_driver`] is offline's rule): it
 /// closes once its opener's pad is gone (their bot stands in, `lan_presence`). One the free
 /// keyboard opened ([`lan_free_keyboard_opens`]) closes once any seated pad is back.
-pub(in crate::windowed) fn lan_menu_closes(
+pub(super) fn lan_menu_closes(
     owner: usize,
     by_free_keyboard: bool,
     players: usize,
@@ -2141,7 +2145,7 @@ pub(crate) fn render_views(
 /// Colours the CTF flags (`viewer::pickups::flag_tint`) for the player `w` views: the first
 /// player's, or local player `k`'s inside [`game::walk::WalkSim::with_local`]. Every view sets it
 /// before its flags draw, since the one `VehicleVisuals` serves every cell.
-pub(in crate::windowed) fn set_ctf_viewer(
+pub(super) fn set_ctf_viewer(
     vis: &mut game::viewer::VehicleVisuals,
     w: &game::walk::WalkSim,
 ) {
@@ -2233,7 +2237,7 @@ fn build_view(
         );
         draws.append(&mut extra);
         if let Some(vis) = p.soldier_vis.as_deref() {
-            let (arms, gun) = vis.first_person_draws(w, &camera);
+            let (arms, gun) = vis.first_person_draws(w, &camera, false);
             skinned.extend(arms);
             draws.extend(gun);
         }
@@ -2857,6 +2861,7 @@ mod tests {
                     weapon_class: 0,
                     origin: glam::Vec3::ZERO,
                     dir: glam::Vec3::Z,
+                    trigger: None,
                 });
             }
         };
@@ -3711,7 +3716,7 @@ mod tests {
         app.split_profiles = seat_profiles([None, Some("Leia"), None, None]);
         app.split = Some(state(2, false));
         app.split_feeds = vec![game::event_feed::EventFeed::default()];
-        app.walk = Some((posts_two_locals(1), render::MeshHandle::default()));
+        app.walk = Some((Box::new(posts_two_locals(1)), render::MeshHandle::default()));
         let mut o = input::owners::PadOwners::<u8>::default();
         o.join_pad(10);
         o.join_pad(20);
@@ -3879,7 +3884,7 @@ mod tests {
         app.split = Some(state(2, false));
         let mut walk = posts_two_locals(1);
         walk.suspend_local_player(0).expect("P1 drops");
-        app.walk = Some((walk, render::MeshHandle::default()));
+        app.walk = Some((Box::new(walk), render::MeshHandle::default()));
         assert!(app.split_on());
         assert_eq!(app.split.as_ref().unwrap().seats.keyboard_player(), None);
         // The opener: P2, the lowest seat not away.

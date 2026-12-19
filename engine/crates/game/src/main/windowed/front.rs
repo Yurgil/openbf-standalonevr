@@ -912,6 +912,10 @@ impl App {
             back: edges & 32 != 0,
         };
         let mut start = edges & 64 != 0;
+        #[cfg(target_os = "android")]
+        if self.xr.is_some() && front.menus.page == ui::shell_ps2::Page::Title && front.picker.is_none() {
+            start |= input.confirm;
+        }
         // A text box has the keyboard (issue #168): its Backspace is not
         // Back; Up and Down still move between the rows.
         if front.name_edit.is_some() {
@@ -948,6 +952,15 @@ impl App {
         // Hover acts only on fresh pointer motion or a click (`Pointer`).
         let wheel = self.shell_pointer.take_wheel();
         let pointer = self.shell_pointer.take_frame();
+        // The tracked ray moves slightly even with a resting hand. On the
+        // galaxy screens let the trigger select a row, so ray jitter cannot
+        // undo stick navigation (especially on the save and confirm lists).
+        #[cfg(target_os = "android")]
+        let pointer = pointer.filter(|(point, click)| {
+            *click
+                || Some(*point) != self.quest_pointer_at
+                || front.menus.page != ui::shell_ps2::Page::GalacticConquest
+        });
         let click =
             pointer.is_some_and(|(_, c)| c) && front.name_edit.is_none() && loading.is_none();
         if let (Some((point, _)), Some((w, h)), Some(view)) = (
@@ -1089,6 +1102,7 @@ impl App {
                 auto_quality: settings.auto_quality,
                 window_mode: self.shown_window_mode(),
                 exclusive_fullscreen: self.display.exclusive,
+                quest_stereo: cfg!(target_os = "android").then_some(settings.quest_stereo),
                 input_icons_label: settings.input_icons.label(),
                 icons,
                 first_person: settings.viewpoint.is_first(),
@@ -1299,6 +1313,8 @@ impl App {
                     start |= p.start;
                     extra.delete |= p.extra.delete;
                     extra.help |= p.extra.help;
+                    extra.prev_fleet |= p.extra.prev_fleet;
+                    extra.next_fleet |= p.extra.next_fleet;
                     extra.select_body = extra.select_body.or(p.extra.select_body);
                 }
                 front.menus.step_galactic_with_extra(input, start, extra)
@@ -2005,6 +2021,7 @@ impl App {
             MenuAction::SetFpsCounter(v) => s.fps_counter = v as u8,
             MenuAction::SetNetworkMeter(on) => s.network_meter = on,
             MenuAction::SetAutoQuality(on) => s.auto_quality = on,
+            MenuAction::SetQuestStereo(on) => s.quest_stereo = on,
             MenuAction::SetWindowMode(mode) => {
                 self.set_window_mode(mode);
                 return;

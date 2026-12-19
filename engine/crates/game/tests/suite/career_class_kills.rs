@@ -214,6 +214,7 @@ fn battle_stats_filter_non_player_and_non_enemy_damage_and_deduplicate_ticks() {
         weapon_class: 0,
         origin: Vec3::ZERO,
         dir: Vec3::NEG_Z,
+        trigger: None,
     };
     let hit = |shooter, victim, damage| Event::Hit {
         direct: true,

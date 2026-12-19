@@ -26,6 +26,11 @@ impl Renderer {
         clear: [f64; 4],
         overlay: Option<OverlayFn<'_>>,
     ) -> Result<(), RenderError> {
+        if self.mono_presentation_rect().is_some() {
+            return self
+                .render_mono_frame(camera, draws, skinned, clear, overlay)
+                .map(|_| ());
+        }
         if self.capture_flat {
             let size: [u32; 2] = self.size().into();
             let target = match self
@@ -920,7 +925,7 @@ impl Renderer {
         };
         // Only the view that acquired the image waited for it: a later split view takes the held
         // image in no time and would hide the present's wait from the quality governor.
-        if first {
+        if first && external.is_none() {
             self.acquire_ms = acquire.elapsed().as_secs_f64() * 1000.0;
         }
 
@@ -935,16 +940,24 @@ impl Renderer {
         // Only a present's first view is timed, unless `time_every_view` is on (the bench, or
         // the window under `OPENBF_GPU_TIMING=1`): then every view is, and the timer sums them
         // per present.
-        let mut timer = if first || self.time_every_view {
+        let mut timer = if first || self.time_every_view || self.stereo_eye.is_some() {
             self.gpu_timer.take()
         } else {
             None
         };
         // Under `time_every_view` each view is a part of its present's sum; else the one
         // timed view is its present whole.
-        let ends_present = !self.time_every_view || slot.is_none_or(|s| s.last);
+        let ends_present = self.stereo_eye.map_or_else(
+            || !self.time_every_view || slot.is_none_or(|s| s.last),
+            |eye| eye == 1,
+        );
         if let Some(t) = &mut timer {
-            t.begin(&self.device, &mut encoder, first || !self.time_every_view);
+            t.begin(
+                &self.device,
+                &mut encoder,
+                self.stereo_eye
+                    .map_or(first || !self.time_every_view, |eye| eye == 0),
+            );
         }
         let sun_pass = self.sun_shadow.as_ref().filter(|_| shadow_before.is_some());
         if let Some(shadow) = sun_pass {
@@ -1798,7 +1811,7 @@ impl Renderer {
             self.shadows.clear();
         }
         if let Some(mut t) = timer {
-            t.submitted(ends_present);
+            t.submitted(ends_present, self.stereo_eye);
             self.gpu_timer = Some(t);
         }
         // Not the last split view: keep the image for the next one.

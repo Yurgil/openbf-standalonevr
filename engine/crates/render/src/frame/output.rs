@@ -191,6 +191,9 @@ impl Renderer {
         let Target::Window { surface, .. } = &self.target else {
             return Err(RenderError::Surface("a window target is required".into()));
         };
+        let Some(surface) = surface else {
+            return Ok(None);
+        };
         match surface.get_current_texture() {
             Ok(frame) => Ok(Some(frame)),
             Err(wgpu::SurfaceError::Outdated | wgpu::SurfaceError::Lost) => {
@@ -364,6 +367,7 @@ mod tests {
             fov_y: 65f32.to_radians(),
             near: 0.2,
             far: 500.0,
+            frustum_tangents: None,
         };
         let aspect = 16.0 / 9.0;
         let tan_half_y = (camera.fov_y * 0.5).tan();
@@ -800,7 +804,9 @@ mod tests {
         let view_a = capture_target(&r, &target_a);
         let view_b = capture_target(&r, &target_b);
         let has_green_leaf = |rgba: &[u8]| {
-            rgba.as_chunks::<4>().0.iter()
+            rgba.as_chunks::<4>()
+                .0
+                .iter()
                 .any(|p| i16::from(p[1]) - i16::from(p[0]) > 40)
         };
         assert!(

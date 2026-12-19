@@ -244,5 +244,11 @@ mod tests {
             .collect();
         assert_eq!(listed, [false, false, true]);
         assert!(s.on_a_hint_list(target));
+        let stored_hint = s.target_hints[2].records()[0].point;
+        let tick_center = s.lock_target_center(target).unwrap();
+        let interpolation = Vec3::new(3.0, -2.0, 1.0);
+        s.vehicle_mut(foe).unwrap().pos += interpolation;
+        assert_eq!(s.target_hints[2].records()[0].point, stored_hint);
+        assert!(s.lock_target_center(target).unwrap().abs_diff_eq(tick_center + interpolation, 1e-4));
     }
 }

@@ -361,7 +361,7 @@ impl Sim {
     pub(super) fn flyer_ray(&self, h: UnitHandle) -> (Vec3, Vec3) {
         match self.seat_look(h) {
             Some(look) => (look.eye, look.view),
-            None => self.units[h.index as usize].aim_ray(self.ground_rules, self.views()),
+            None => self.foot_aim_ray(h.index as usize),
         }
     }
 
@@ -405,7 +405,12 @@ impl Sim {
 
     pub fn lock_on_target(&self, slot: usize) -> Option<(LockTarget, Vec3)> {
         let t = self.lock_on.get(slot)?.target?;
-        Some((t, self.lock_probe(t)?.pos))
+        Some((t, self.lock_target_center(t)?))
+    }
+
+    /// The target's current centre, including interpolated render poses.
+    pub fn lock_target_center(&self, target: LockTarget) -> Option<Vec3> {
+        Some(self.lock_probe(target)?.pos)
     }
 
     pub fn lock_on_visible(&self, slot: usize) -> bool {

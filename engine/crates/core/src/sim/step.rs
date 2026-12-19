@@ -1289,12 +1289,18 @@ impl Sim {
                     // The zoom press and its cancels, then the turn: zoomed,
                     // the yaw and pitch rates are divided by the weapon's
                     // turn divisor (`re-zoom.md` §4, §6).
-                    // A melee weapon holds the view in third person; tracked
-                    // VR, which has no third person, is exempt [ours].
+                    // A melee weapon holds the view in third person by default.
+                    // Quest tracks its local infantry separately from PC VR's
+                    // pad combat. Check the owner directly: tracks_infantry()
+                    // already requires first person, which we're selecting here.
                     self.units[i].first_person =
                         matches!(self.units[i].controller, Controller::Player { .. })
                             && pad_i.pressed(buttons::FIRST_PERSON)
-                            && (pad_i.tracked_combat.is_some() || !self.holds_melee(i));
+                            && (!self.holds_melee(i)
+                                || pad_i.tracked_combat.is_some()
+                                || self
+                                    .tracked_infantry
+                                    .is_some_and(|input| input.unit == self.handle(i)));
                     self.tick_zoom(i, pad_i);
                     if let Some(z) = self.units[i].zoom {
                         consts.max_turn_speed /= z.divisor;
@@ -1648,6 +1654,14 @@ impl Sim {
                     self.nav_stats.blast_holds += 1;
                 }
             }
+            let tracking_lost = self.tracked_trigger_blocked(i, 0, self.units[i].weapon_class);
+            if tracking_lost {
+                let weapon = &mut self.units[i].weapon;
+                weapon.fire_cmd = 0;
+                weapon.salvo_counter = 0;
+                fire_held = false;
+            }
+            let blocked = blocked || tracking_lost;
             let remote = self.remote_input(i, None, fire_held, blocked);
             fire_held &= !remote;
             if self.weapon_classes[self.units[i].weapon_class]

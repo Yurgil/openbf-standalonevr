@@ -63,8 +63,8 @@ pub(super) struct Extras {
 /// The built round (module rules).
 pub(super) struct PreparedRound {
     pub setup: BattleSetup,
-    pub walk: WalkSim,
-    pub extras: Extras,
+    pub walk: Box<WalkSim>,
+    pub extras: Box<Extras>,
     /// The worker's laps, for the `loading:` line.
     pub laps: String,
 }
@@ -242,8 +242,8 @@ impl RoundJob {
         );
         Ok(PreparedRound {
             setup,
-            walk,
-            extras: Extras {
+            walk: Box::new(walk),
+            extras: Box::new(Extras {
                 sounds,
                 foley,
                 engines,
@@ -251,7 +251,7 @@ impl RoundJob {
                 feed,
                 fx,
                 weather,
-            },
+            }),
             laps,
         })
     }

@@ -357,16 +357,22 @@ impl Sim {
     }
 
     pub fn hero_offer(&self, slot: usize) -> Option<(u8, f32)> {
+        let (class, offer) = self.hero_offer_details(slot)?;
+        Some((
+            class,
+            offer.expires.saturating_sub(self.tick) as f32 / TICK_HZ as f32,
+        ))
+    }
+
+    /// The current offer and its exact deadline, for local input that needs
+    /// to distinguish offers without putting their identity in a PadState.
+    pub fn hero_offer_details(&self, slot: usize) -> Option<(u8, HeroOffer)> {
         let h = self.players.get(slot).copied().flatten()?;
         let u = self.unit(h)?;
         let heroes = self.heroes.as_ref()?;
-        let offer = heroes.teams.get(usize::from(u.team))?.offer?;
-        (offer.member == h.index).then(|| {
-            (
-                heroes.classes[usize::from(u.team)].unwrap(),
-                offer.expires.saturating_sub(self.tick) as f32 / TICK_HZ as f32,
-            )
-        })
+        let team = usize::from(u.team);
+        let offer = heroes.teams.get(team)?.offer?;
+        (offer.member == h.index).then_some((heroes.classes[team]?, offer))
     }
 
     /// The hero manager, once a tick (FUN_003ef9d0 per team). The offer is
@@ -507,6 +513,19 @@ impl Sim {
                         // screen, unless the screens are off and he is
                         // already back as the hero.
                         state.pending = lost_soldier && !self.units[offer.member as usize].alive;
+                        if let Some(s) = slot.map(usize::from).filter(|&s| {
+                            !lost_soldier
+                                && self.spawn_stage.get(s) == Some(&super::SpawnStage::Map)
+                        }) {
+                            // An earlier combat press may share this pad with
+                            // Yes (LAN coalesces edges). It must not choose the
+                            // default post, even if the host repeats the pad.
+                            if let Some(pad) = filtered.as_mut().and_then(|out| out.get_mut(s)) {
+                                let held = pad.buttons & buttons::SPAWN_ACCEPT;
+                                pad.buttons &= !held;
+                                self.held_eaten[s].eat(held);
+                            }
+                        }
                     }
                     state.offer = None;
                 } else if slot.is_none()

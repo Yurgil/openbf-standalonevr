@@ -11,6 +11,20 @@ use super::{
 };
 
 impl WeaponClass {
+    /// Weapons whose projectiles or emitter follow the tracked infantry hand.
+    pub fn uses_tracked_aim(&self) -> bool {
+        self.saber.is_none()
+            && self.saber_throw.is_none()
+            && self.force.is_none()
+            && self.remote.is_none()
+            && self.turret.is_none()
+            && self.repair.is_none()
+            && self.cloak.is_none()
+            && self.ability.is_none()
+            && self.mine.is_none()
+            && self.dispenser.is_none()
+    }
+
     /// Reach of an actual shot. Cone weapons query ConeLength, not the
     /// otherwise unused projectile velocity and lifespan (PS2 emitter create).
     pub fn shot_range(&self) -> f32 {

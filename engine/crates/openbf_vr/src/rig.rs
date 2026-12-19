@@ -1,6 +1,7 @@
 //! Transform tracked poses into game space and write replayable infantry input.
 
-use super::actions::{Hand, Input, Pose};
+use super::actions::{Hand, Input};
+use crate::tracking::{aim_angles, heading, Pose, World};
 use core::sim::{buttons, PadState};
 use core::unit::{Unit, UnitHandle};
 use extensions::runtime::{SimView, TrackedGun};
@@ -56,25 +57,8 @@ pub(super) struct Rig {
     pub motion_epoch: u16,
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct World {
-    rotation: Quat,
-    translation: Vec3,
-}
-
 impl World {
-    pub fn vector(self, v: Vec3) -> Vec3 {
-        self.rotation * v
-    }
-
-    pub fn pose(self, pose: Pose) -> Pose {
-        Pose {
-            position: self.translation + self.rotation * pose.position,
-            orientation: self.rotation * pose.orientation,
-        }
-    }
-
-    pub fn camera(self, pose: Pose, base: Camera) -> Camera {
+    pub(super) fn camera(self, pose: Pose, base: Camera) -> Camera {
         let pose = self.pose(pose);
         let (yaw, pitch, roll) = pose.orientation.to_euler(EulerRot::YXZ);
         Camera {
@@ -87,11 +71,15 @@ impl World {
         }
     }
 
-    pub fn hand_mounts(self, [left, right]: [Hand; 2]) -> [Option<Mat4>; 2] {
+    pub(super) fn hand_mounts(self, [left, right]: [Hand; 2]) -> [Option<Mat4>; 2] {
         [self.hand_mount(left, false), self.hand_mount(right, true)]
     }
 
-    pub fn weapon_hand_mounts(self, hands: [Hand; 2], foregrip: Option<Vec3>) -> [Option<Mat4>; 2] {
+    pub(super) fn weapon_hand_mounts(
+        self,
+        hands: [Hand; 2],
+        foregrip: Option<Vec3>,
+    ) -> [Option<Mat4>; 2] {
         let mut mounts = self.hand_mounts(hands);
         let (Some(foregrip), Some(left), Some(right)) = (foregrip, hands[0].grip, hands[1].grip)
         else {
@@ -148,10 +136,7 @@ pub(super) fn infantry<'a>(view: &'a SimView<'a>) -> Option<&'a Unit> {
         u.alive
             && u.mount.is_none()
             && u.droideka.is_none()
-            && view
-                .sim
-                .spawn_stage
-                .get(usize::from(view.local_slot))
+            && view.sim.spawn_stage.get(usize::from(view.local_slot))
                 != Some(&core::sim::SpawnStage::Alive)
             && view.sim.controlled_droid(view.player).is_none()
             && view.sim.controlled_guided(view.player).is_none()
@@ -505,14 +490,11 @@ impl Rig {
         } else {
             Quat::from_rotation_y(yaw)
         };
-        let mut translation = base_position - rotation * origin.position;
+        let world = World::anchored(rotation, origin.position, base_position);
         if let Some(view) = view.filter(|_| unit.is_some()) {
-            let eye = translation + rotation * head.position;
-            translation += view.clip_tracked_eye(base_position, eye) - eye;
-        }
-        World {
-            rotation,
-            translation,
+            world.clip_head(head, |eye| view.clip_tracked_eye(base_position, eye))
+        } else {
+            world
         }
     }
 }
@@ -531,23 +513,6 @@ fn body_look(unit: &Unit, pad: &mut PadState, yaw: f32, pitch: f32) {
 
 fn wrap(angle: f32) -> f32 {
     (angle + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI
-}
-
-pub(super) fn heading(rotation: Quat) -> f32 {
-    let forward = rotation * Vec3::NEG_Z;
-    if forward.x * forward.x + forward.z * forward.z > 1e-4 {
-        aim_angles(forward).0
-    } else {
-        let right = rotation * Vec3::X;
-        core::fmath::atan2(-right.z, right.x)
-    }
-}
-
-fn aim_angles(direction: Vec3) -> (f32, f32) {
-    (
-        core::fmath::atan2(-direction.x, -direction.z),
-        core::fmath::atan2(direction.y, direction.with_y(0.0).length()),
-    )
 }
 
 #[cfg(test)]
@@ -580,7 +545,11 @@ pub(crate) mod tests {
         let mut sim = Sim::empty(seed);
         sim.heightfield = hf;
         let spawn = match &sim.heightfield {
-            Some(h) => Vec3::new(spawn.x, spawn.y.fmax(h.height_at(spawn.x, spawn.z)), spawn.z),
+            Some(h) => Vec3::new(
+                spawn.x,
+                spawn.y.fmax(h.height_at(spawn.x, spawn.z)),
+                spawn.z,
+            ),
             None => spawn,
         };
         let player = sim

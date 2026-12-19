@@ -4,7 +4,7 @@
 //! TURRET1..3's limits. STCHG checks charge-tenure reset on a real seat switch.
 
 use crate::sim::tests::flat_ground;
-use crate::sim::{buttons, Event, PadState, Sim};
+use crate::sim::{buttons, Event, PadState, ShotTrigger, Sim};
 use crate::unit::{UnitHandle, UnitSpec};
 use crate::vehicle::gun::{Aimer, GunSetup, GunWeapon};
 use crate::vehicle::hover::tests::skiff;
@@ -13,6 +13,25 @@ use crate::weapon::{HealthType, OrdnanceClass, Secondary, WeaponClass};
 use glam::Vec3;
 
 const DEG: f32 = std::f32::consts::PI / 180.0;
+
+#[test]
+fn seat_shots_report_the_player_trigger() {
+    for (button, expected) in [
+        (buttons::FIRE, ShotTrigger::Primary),
+        (buttons::SECONDARY_FIRE, ShotTrigger::Secondary),
+    ] {
+        let (mut sim, pilot, vehicle) = world(true);
+        let gun = sim.seat_setup[0].as_mut().unwrap().guns[0]
+            .as_mut().unwrap();
+        gun.weapons.push(gun.weapons[0].clone());
+        assert!(sim.seat_unit(pilot, vehicle, 0));
+        sim.seat_gun(pilot.index as usize, &pad(button));
+        assert!(sim.events.iter().any(|event| matches!(event,
+            Event::Shot { unit, trigger: Some(trigger), .. }
+                if *unit == pilot && *trigger == expected
+        )));
+    }
+}
 
 #[test]
 fn flyer_salvo_uses_each_authored_muzzle() {
@@ -52,6 +71,59 @@ fn flyer_salvo_uses_each_authored_muzzle() {
         .weapons[0]
         .shots_fired += 1;
     assert_ne!(sim.hash(), hash);
+}
+
+#[test]
+fn mounted_reticle_meets_a_wall_on_the_primary_rounds_line() {
+    use crate::collision::{Body, CollisionWorld, Shape};
+    use glam::Mat4;
+
+    for (kind, seat) in [
+        (VehicleKind::Turret, 0),
+        (VehicleKind::Hover, 2),
+        (VehicleKind::Walker, 0),
+        (VehicleKind::Flyer, 0),
+    ] {
+        let (mut sim, player, vehicle) = world(true);
+        assert!(sim.seat_reticle_hit(player).is_none());
+        let v = sim.vehicle_mut(vehicle).unwrap();
+        v.kind = kind;
+        v.flyer.phase = crate::vehicle::flyer::FlightPhase::Flying;
+        let g = &mut sim.seat_setup[0].as_mut().unwrap().guns[usize::from(seat)];
+        if kind == VehicleKind::Turret {
+            *g = Some(recoilless_gun());
+        } else {
+            g.as_mut().unwrap().weapons[0].fire_points = vec![
+                Vec3::new(1.6, 0.9, 4.2),
+                Vec3::new(-1.6, 0.9, 4.2),
+            ];
+        }
+        let wall = Body::new(
+            Mat4::from_translation(Vec3::new(0.0, 5.0, 24.5)),
+            Shape::Box { half: Vec3::new(15.0, 5.0, 0.5) },
+        );
+        sim.collision = CollisionWorld::new(vec![wall], Vec::new());
+        sim.weapon_classes[0].pitch_spread = 0.0;
+        sim.weapon_classes[0].yaw_spread = 0.0;
+        assert!(sim.seat_unit(player, vehicle, seat));
+        for _ in 0..60 {
+            sim.seat_gun(player.index as usize, &PadState::default());
+        }
+        let point = sim.seat_reticle_hit(player).unwrap();
+        assert!((point.z - 24.0).abs() < 1e-3, "{kind:?}: {point:?}");
+        sim.seat_gun(player.index as usize, &pad(buttons::FIRE));
+        let (origin, dir) = sim.events.iter().find_map(|event| match event {
+            Event::Shot { origin, dir, .. } => Some((*origin, *dir)),
+            _ => None,
+        }).expect("primary gun fired");
+        assert!(
+            (point - origin).normalize().abs_diff_eq(dir, 1e-4),
+            "{kind:?}: {point:?} from {origin:?} along {dir:?}"
+        );
+        if kind == VehicleKind::Flyer {
+            assert!((point.x - 1.6).abs() < 1e-3, "the fixed gun is off center");
+        }
+    }
 }
 
 #[test]

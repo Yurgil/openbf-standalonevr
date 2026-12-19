@@ -280,6 +280,7 @@ impl Sim {
             weapon_class: shooter.weapon_class as u32,
             origin,
             dir,
+            trigger: None,
         });
         // The PS2 stores the active link on the firing controllable.
         if self.live_tow_on(mount.vehicle) {

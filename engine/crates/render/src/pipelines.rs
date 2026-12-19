@@ -790,6 +790,8 @@ impl Renderer {
             target,
             capture_flat: false,
             flat_frame: None,
+            stereo_eye: None,
+            stereo_hud: None,
             depth_view,
             pipeline,
             globals_buf,

@@ -3,7 +3,7 @@
 //! and BF2's arc casters, incinerator and flamethrowers all arrive here; the
 //! query law itself lives in [`crate::emitter`].
 
-use super::{soldier_blast_sphere, Event, Sim};
+use super::{soldier_blast_sphere, Event, ShotTrigger, Sim};
 use crate::emitter::{query, Candidate};
 use crate::unit::{Controller, UnitHandle};
 use crate::vehicle::VehicleHandle;
@@ -21,7 +21,19 @@ impl Sim {
     /// Fire weapon class `class`'s emitter for unit `i` at `charge`. The
     /// shooter's weapon path calls this instead of spawning a
     /// [`crate::projectile::Bolt`].
+    #[cfg(test)]
     pub(super) fn fire_emitter(&mut self, i: usize, class: usize, charge: f32) {
+        self.fire_emitter_from(i, class, charge, None, None);
+    }
+
+    pub(super) fn fire_emitter_from(
+        &mut self,
+        i: usize,
+        class: usize,
+        charge: f32,
+        tracked: Option<(Vec3, (Vec3, Vec3, Vec3))>,
+        trigger: Option<ShotTrigger>,
+    ) {
         let Some(em) = self.weapon_classes[class].emitter.clone() else {
             return;
         };
@@ -31,8 +43,8 @@ impl Sim {
         let unit = self.handle(i);
         let team = self.units[i].team;
         let shooter_is_player = self.units[i].is_player;
-        let origin = self.units[i].muzzle();
-        let (aim, _, _) = self.units[i].aim_frame();
+        let (origin, (aim, _, _)) = tracked
+            .unwrap_or_else(|| (self.units[i].muzzle(), self.units[i].aim_frame()));
         // The pull itself is a shot like any other: the fire sound, the
         // muzzle flash and the trigger animation read this, and the arc
         // renderer pairs it with the `Emitter` links below.
@@ -41,6 +53,7 @@ impl Sim {
             weapon_class: class as u32,
             origin,
             dir: aim,
+            trigger,
         });
 
         // The gather: alive soldiers (riders in exposed seats included; BF1's

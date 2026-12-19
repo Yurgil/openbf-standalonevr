@@ -440,6 +440,7 @@ impl MatchLog {
                     weapon_class,
                     origin,
                     dir,
+                    ..
                 } if unit.index == me => {
                     self.rows.push(Row::Shot {
                         tick: t,
@@ -845,6 +846,7 @@ mod tests {
             weapon_class: 0,
             origin,
             dir: aim,
+            trigger: None,
         });
         let pad = PadState {
             rx: 1000,

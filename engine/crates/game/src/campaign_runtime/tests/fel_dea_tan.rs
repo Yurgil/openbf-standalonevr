@@ -3,7 +3,7 @@
 use super::*;
 
 #[test]
-fn fel1c_c_acklay_objective_counts_ally_kills_and_spawns_both_waves() {
+fn fel1c_c_acklay_objective_counts_deaths_and_spawns_both_waves() {
     let Some((missions_dir, baked_dir)) = baked() else {
         return;
     };
@@ -25,34 +25,34 @@ fn fel1c_c_acklay_objective_counts_ally_kills_and_spawns_both_waves() {
     begin_objectives(&mut walk, &mut rt, &def);
     rt.close_popup();
     let _ = rt.complete_objective(&mut walk.sim, "Objective1");
+    let mut first = Vec::new();
     for _ in 0..(5 * core::TICK_HZ) {
-        tick(&mut walk, &mut rt, &def);
+        // Advance the script until the first Ambush, without giving live AI
+        // time to kill each other before the controlled event sequence.
+        walk.sim.events.clear();
+        rt.step(
+            &mut walk.sim,
+            walk.player,
+            None,
+            &team_classes(&def),
+            &BTreeMap::new(),
+            &walk.vehicle_classes,
+            core::TICK_DT,
+        );
         rt.close_popup();
+        first = walk.sim.alive_units().filter(|(_, u)| u.team == 4).map(|(h, _)| h).collect();
+        if !first.is_empty() {
+            break;
+        }
     }
-    let slots: Vec<_> = walk
-        .sim
-        .units
-        .iter()
-        .enumerate()
-        .filter(|(_, u)| u.team == 4)
-        .map(|(i, u)| core::unit::UnitHandle {
-            index: i as u32,
-            gen: u.gen,
-        })
-        .collect();
-    assert!(
-        slots.len() >= 3,
-        "first Ambush must spawn 3 acklays: {} slots",
-        slots.len()
-    );
+    assert_eq!(first.len(), 3, "first Ambush must spawn 3 live acklays");
+    assert_eq!(rt.interp.global("acklay_count").num(), Some(6.0));
 
-    // The original script only counts kills credited to a human; the port's
-    // allies reliably get the acklay kills, which is the bug documented in
-    // analysis/re-bf2-campaign-kill-credit.md. Use an AI ally as the shooter
-    // here so this test covers the workaround.
+    // The Quest playtest's first wave included an acklay killed by another
+    // acklay. The script must advance on all three deaths.
     let step_with_kills =
-        |walk: &mut WalkSim, rt: &mut CampaignRuntime, victims: &[core::unit::UnitHandle]| {
-            walk.step_tick(&[core::sim::PadState::default()]);
+        |walk: &mut WalkSim, rt: &mut CampaignRuntime, victims: &[core::unit::UnitHandle], first_wave| {
+            walk.sim.events.clear();
             // The headless battle has no living allies left, so seat a fresh
             // REP bot as the killer: the script's bug is that an ally's kill
             // does not count as a human kill.
@@ -60,15 +60,16 @@ fn fel1c_c_acklay_objective_counts_ally_kills_and_spawns_both_waves() {
                 .sim
                 .spawn_ai(0, Vec3::ZERO, 0.0)
                 .expect("a REP bot to stand in for the allied AI killer");
-            for &v in victims {
-                if let Some(u) = walk.sim.units.get_mut(v.index as usize) {
-                    u.health.cur = 0.0;
-                    u.alive = false;
-                }
-                walk.sim.events.push(core::sim::Event::Kill {
-                    shooter: ally,
-                    victim: v,
-                });
+            let [first, second, third] = [victims[0], victims[1], victims[2]];
+            if first_wave {
+                walk.sim.kill_unit_by(first, Some(ally));
+                walk.sim.kill_unit_by(second, Some(third));
+                walk.sim.kill_unit_by(third, Some(walk.player));
+            } else {
+                walk.sim.kill_unit_by(ally, None);
+                walk.sim.kill_unit_by(first, Some(ally));
+                walk.sim.kill_unit_by(second, None);
+                walk.sim.kill_unit_by(third, Some(walk.player));
             }
             rt.step(
                 &mut walk.sim,
@@ -81,11 +82,11 @@ fn fel1c_c_acklay_objective_counts_ally_kills_and_spawns_both_waves() {
             );
             rt.close_popup();
         };
-    step_with_kills(&mut walk, &mut rt, &slots[..3]);
+    step_with_kills(&mut walk, &mut rt, &first, true);
     assert_eq!(
         rt.interp.global("acklay_count").num(),
         Some(3.0),
-        "three ally-credited acklay kills must decrement 6 to 3"
+        "three acklay deaths must decrement 6 to 3"
     );
     let second: Vec<_> = walk
         .sim
@@ -105,7 +106,7 @@ fn fel1c_c_acklay_objective_counts_ally_kills_and_spawns_both_waves() {
         second.len()
     );
 
-    step_with_kills(&mut walk, &mut rt, &second);
+    step_with_kills(&mut walk, &mut rt, &second, false);
     assert_eq!(rt.interp.global("acklay_count").num(), Some(0.0));
     for _ in 0..(2 * core::TICK_HZ) {
         tick(&mut walk, &mut rt, &def);
@@ -115,7 +116,7 @@ fn fel1c_c_acklay_objective_counts_ally_kills_and_spawns_both_waves() {
         rt.objectives()
             .iter()
             .any(|o| o.text == "level.fel1.objectives.campaign.2" && o.state == 3),
-        "Objective2 must complete after all 6 acklays are killed by allies"
+        "Objective2 must complete after all 6 acklays die"
     );
 }
 

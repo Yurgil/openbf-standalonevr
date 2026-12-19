@@ -36,7 +36,7 @@ impl Sim {
     /// Nearest terrain or ordnance-layer hit along `origin + d * t` up to
     /// `limit`, returning `Some(t)` when hit (a ray starting underground
     /// skips the terrain probe so it does not hit on the way back out).
-    fn world_ray_hit(&self, i: usize, origin: Vec3, d: Vec3, limit: f32) -> Option<f32> {
+    pub(in crate::sim) fn world_ray_hit(&self, i: usize, origin: Vec3, d: Vec3, limit: f32) -> Option<f32> {
         let mut best = limit;
         let mut hit = false;
         let under = self.heightfield.as_ref().is_some_and(|h| {

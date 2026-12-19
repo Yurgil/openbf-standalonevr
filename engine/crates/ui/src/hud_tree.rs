@@ -661,6 +661,7 @@ enum Transform {
 }
 
 /// One viewport's HUD.
+#[derive(Clone)]
 pub struct Hud {
     pub elems: Vec<Elem>,
     /// The top-level elements in file order.

@@ -851,13 +851,13 @@ pub(super) fn make_walk_with_counts(
                 &scene.manifest,
             );
             let script_spec = m.campaign.clone().or_else(|| {
-                m.script.clone().map(|script| {
-                    game::mission::CampaignMissionDef {
+                m.script
+                    .clone()
+                    .map(|script| game::mission::CampaignMissionDef {
                         script: Some(script),
                         libs: m.loaded_script_libs.clone(),
                         ..Default::default()
-                    }
-                })
+                    })
             });
             if let Some(spec) = script_spec {
                 let team_classes: [Vec<String>; 2] = [0, 1].map(|t| {
@@ -1149,6 +1149,7 @@ fn hud_lock(
     walk: &WalkSim,
     feed: &game::event_feed::EventFeed,
     slot: usize,
+    camera: render::Camera,
     aspect: f32,
 ) -> Option<ui::hud::HudLock> {
     // A flyer's lock, else the launcher's on foot (`core::sim::foot_lock`).
@@ -1156,7 +1157,6 @@ fn hud_lock(
     let (target, pos) = flyer.or_else(|| walk.sim.foot_lock_target(slot))?;
     let flyer = flyer.is_some();
     let hud = feed.lock_target(&walk.sim, target)?;
-    let camera = walk.camera();
     let ([x, y], on_screen) = marker_screen(camera.view_proj(aspect), pos);
     let off = pos - camera.position;
     let distance = off.length();
@@ -1188,6 +1188,27 @@ fn hud_lock(
     })
 }
 
+#[cfg(any(target_os = "android", test))]
+pub(super) fn stereo_markers(
+    walk: &WalkSim,
+    feed: &game::event_feed::EventFeed,
+    eye: &render::StereoView,
+) -> game::hud_feed::EyeMarkers {
+    let slot = walk
+        .sim
+        .unit(walk.player)
+        .and_then(|u| u.spec.player_slot)
+        .map_or(0, usize::from);
+    let [_, _, w, h] = eye.rect;
+    let aspect = w as f32 / h as f32;
+    game::hud_feed::EyeMarkers {
+        hints: ctf_hud::hud_hints_in_view(walk, feed, slot, &eye.camera, aspect, false),
+        lock: hud_lock(walk, feed, slot, eye.camera, aspect),
+        flag_timers: ctf_hud::flag_timers(walk, aspect, Some((&eye.camera, aspect))),
+        size: [w, h],
+    }
+}
+
 /// HUD model from the battle state. Takes `feed`'s new event lines: each
 /// model must reach the HUD (`HudView::update`) or its lines are lost.
 pub(super) fn hud_model(
@@ -1204,6 +1225,16 @@ pub(super) fn hud_model_for_view(
     feed: &mut game::event_feed::EventFeed,
     aspect: f32,
     stereo_view: Option<(&render::Camera, f32)>,
+) -> ui::hud::HudModel {
+    hud_model_impl(walk, feed, aspect, stereo_view, None)
+}
+
+pub(super) fn hud_model_impl(
+    walk: &WalkSim,
+    feed: &mut game::event_feed::EventFeed,
+    aspect: f32,
+    stereo_view: Option<(&render::Camera, f32)>,
+    hero_prompt: Option<&str>,
 ) -> ui::hud::HudModel {
     let me = &walk.sim.units[walk.player.index as usize];
     let b = &walk.sim.battle;
@@ -1301,11 +1332,13 @@ pub(super) fn hud_model_for_view(
                         .label
                         .clone()
                 });
-            (
-                feed.text_by_hash(0xadd5_467c, "Play as %s?")
-                    .replacen("%s", &name, 1),
-                seconds,
-            )
+            // The BF2 template includes keyboard instructions. Touch
+            // supplies a replacement template, not a suffix to that text.
+            let prompt = hero_prompt.map_or_else(
+                || feed.text_by_hash(0xadd5_467c, "Play as %s?"),
+                str::to_owned,
+            );
+            (prompt.replacen("%s", &name, 1), seconds)
         }),
         energy,
         energy_max,
@@ -1322,7 +1355,7 @@ pub(super) fn hud_model_for_view(
         target: (on_foot || game::hud_feed::armed_seat(walk))
             .then(|| feed.target(&walk.sim, slot))
             .flatten(),
-        lock: hud_lock(walk, feed, slot, aspect),
+        lock: hud_lock(walk, feed, slot, walk.camera(), aspect),
         incoming_missile: walk.sim.incoming_missile(slot),
         hints: hud_hints(walk, feed, slot, aspect, stereo_view),
         flag_timers: ctf_hud::flag_timers(walk, aspect, stereo_view),

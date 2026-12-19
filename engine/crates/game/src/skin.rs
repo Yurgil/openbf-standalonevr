@@ -157,6 +157,23 @@ impl Skeleton {
         }
         out
     }
+
+    pub fn posed_globals(&self, pose: &Pose) -> Vec<Mat4> {
+        let mut out = vec![Mat4::IDENTITY; self.len()];
+        for &i in &self.topo_order {
+            let local = pose.0.get(i).map_or(self.local_bind[i], |b| b.to_mat4());
+            out[i] = self.parents[i].map_or(local, |parent| out[parent] * local);
+        }
+        out
+    }
+
+    pub(crate) fn palette_from_globals(&self, global: &[Mat4]) -> Vec<Mat4> {
+        global
+            .iter()
+            .zip(&self.inverse_bind)
+            .map(|(gp, ib)| *gp * *ib)
+            .collect()
+    }
 }
 
 fn topo_sort(parents: &[Option<usize>]) -> Vec<usize> {

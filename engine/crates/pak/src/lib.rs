@@ -30,9 +30,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 pub mod overlay;
 pub use overlay::{
-    clear_overlays, current_overlays, overlay_scope, set_level_scope, set_overlay_scope, set_overlays, OverlayLayer,
-    LEVEL_SCOPE,
-    OverlayRule,
+    clear_overlays, current_overlays, overlay_scope, set_level_scope, set_overlay_scope,
+    set_overlays, OverlayLayer, OverlayRule, LEVEL_SCOPE,
 };
 
 const MAGIC: &[u8; 8] = b"OPENBFPK";
@@ -508,12 +507,63 @@ struct Mount {
     backing: MountBacking,
 }
 
-static EXE: OnceLock<Option<Arc<Archive>>> = OnceLock::new();
+struct GameArchive {
+    path: Option<PathBuf>,
+    archive: Arc<Archive>,
+}
+
+static EXE: OnceLock<Option<GameArchive>> = OnceLock::new();
 static MOUNTS: Mutex<Vec<Mount>> = Mutex::new(Vec::new());
 
+/// Select an archive before mounting data. An activity can reopen the same
+/// path in the same process. A different file takes effect on the next launch.
+pub fn select_archive(path: &Path, required_dirs: &[&str]) -> io::Result<()> {
+    select_in(&EXE, path, required_dirs)
+}
+
+fn select_in(
+    exe: &OnceLock<Option<GameArchive>>,
+    path: &Path,
+    required_dirs: &[&str],
+) -> io::Result<()> {
+    let validate = |archive: &Archive| {
+        if let Some(dir) = required_dirs.iter().find(|dir| !archive.has_dir(dir)) {
+            Err(bad(&format!("archive is missing directory {dir}")))
+        } else {
+            Ok(())
+        }
+    };
+    let active = match exe.get() {
+        Some(active) => active,
+        None => {
+            let archive = Archive::open(path)?.ok_or_else(|| bad("not an OpenBF archive"))?;
+            validate(&archive)?;
+            exe.get_or_init(|| {
+                Some(GameArchive {
+                    path: Some(path.to_path_buf()),
+                    archive: Arc::new(archive),
+                })
+            })
+        }
+    };
+    match active {
+        Some(data) if data.path.as_deref() == Some(path) => validate(&data.archive),
+        _ => Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            "restart OpenBF to select another archive",
+        )),
+    }
+}
+
 fn exe_archive_arc() -> Option<Arc<Archive>> {
-    EXE.get_or_init(|| find_archive(&std::env::current_exe().ok()?).map(Arc::new))
-        .clone()
+    EXE.get_or_init(|| {
+        find_archive(&std::env::current_exe().ok()?).map(|archive| GameArchive {
+            path: None,
+            archive: Arc::new(archive),
+        })
+    })
+    .as_ref()
+    .map(|data| Arc::clone(&data.archive))
 }
 
 /// The archive for the executable at `exe`: the one inside it, else [`PAK_NAME`] in its folder.
@@ -645,7 +695,10 @@ fn match_mount(path: &Path) -> Option<MountMatch> {
 
 enum Place {
     Disk(PathBuf),
-    Pak { archive: Arc<Archive>, key: String },
+    Pak {
+        archive: Arc<Archive>,
+        key: String,
+    },
     /// Hidden by an override layer ([`overlay::Resolved::Removed`]).
     Removed(String),
 }

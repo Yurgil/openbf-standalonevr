@@ -2207,6 +2207,7 @@ mod tests {
         let bot = walk.sim.handle(bot.index as usize);
         walk.sim.events.clear();
         walk.sim.events.push(Event::Shot {
+            trigger: None,
             unit: bot,
             weapon_class: w,
             origin: glam::Vec3::ZERO,
@@ -2343,6 +2344,7 @@ mod tests {
             &mut stats,
             vec![
                 Event::Shot {
+                    trigger: None,
                     unit: gun,
                     weapon_class: w,
                     origin: glam::Vec3::ZERO,
@@ -2399,6 +2401,7 @@ mod tests {
         walk.sim.weapon_classes.push(named("t_rifle"));
         let (grenade, rocket, rifle) = (base, base + 1, base + 2);
         let shot = |unit, weapon_class| Event::Shot {
+            trigger: None,
             unit,
             weapon_class,
             origin: glam::Vec3::ZERO,
@@ -2490,6 +2493,7 @@ mod tests {
                     origin: glam::Vec3::ZERO,
                 },
                 Event::Shot {
+                    trigger: None,
                     unit: bot,
                     weapon_class: mortar,
                     origin: glam::Vec3::ZERO,

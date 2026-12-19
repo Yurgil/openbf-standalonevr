@@ -591,7 +591,7 @@ fn bf1_heroes_first_person_uses_bf2_assets() {
             assert!(walk.shows_first_person_arms());
             assert!(vis.fp.classes[team][usize::from(hero)].bf2);
             let camera = walk.camera();
-            let (arms, gun) = vis.first_person_draws(&walk, &camera);
+            let (arms, gun) = vis.first_person_draws(&walk, &camera, false);
             assert_eq!(!arms.is_empty(), has_arms, "{name} arms");
             assert_eq!(!gun.is_empty(), has_arms && weapon, "{name} weapon");
             if has_arms {

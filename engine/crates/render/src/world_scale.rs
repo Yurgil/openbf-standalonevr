@@ -40,6 +40,8 @@ pub(crate) struct WorldScale {
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     targets: Vec<WorldTarget>,
+    /// Full-resolution Quest panel and eye images, separate from FXAA inputs.
+    presentation: Vec<WorldTarget>,
     /// The split views' second colour target per size, sharing the first's depth
     /// ([`WorldScale::bloom_out`]).
     outs: Vec<WorldTarget>,
@@ -98,6 +100,7 @@ impl WorldScale {
             layout,
             sampler,
             targets: Vec::new(),
+            presentation: Vec::new(),
             outs: Vec::new(),
         }
     }
@@ -114,6 +117,23 @@ impl WorldScale {
         }
         let target = self.make_target(device, format, size);
         self.targets.push(target.clone());
+        target
+    }
+
+    /// FXAA samples the world texture even at native resolution. Its destination
+    /// must be a different texture, including when both sizes match. The eyes
+    /// submit in order, so they can reuse this image when equally sized.
+    pub fn presentation_target(
+        &mut self,
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        size: [u32; 2],
+    ) -> WorldTarget {
+        if let Some(t) = self.presentation.iter().find(|t| t.size == size) {
+            return t.clone();
+        }
+        let target = self.make_target(device, format, size);
+        self.presentation.push(target.clone());
         target
     }
 
@@ -192,6 +212,7 @@ impl WorldScale {
     /// Forget the targets: the window changed, and the sizes with it.
     pub fn clear(&mut self) {
         self.targets.clear();
+        self.presentation.clear();
         self.outs.clear();
     }
 

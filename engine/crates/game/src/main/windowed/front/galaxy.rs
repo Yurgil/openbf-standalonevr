@@ -405,6 +405,7 @@ pub(super) fn camera_looking_at(eye: Vec3, target: Vec3, fov_y: f32) -> Camera {
         pitch: fwd.y.clamp(-0.999, 0.999).asin(),
         roll: 0.0,
         fov_y,
+        frustum_tangents: None,
         near: 0.1,
         far: 2000.0,
     }
@@ -427,6 +428,7 @@ pub(super) fn lerp_camera(cur: Camera, target: Camera, alpha: f32) -> Camera {
         pitch: cur.pitch + (target.pitch - cur.pitch) * t,
         roll: lerp_angle(cur.roll, target.roll, t),
         fov_y: cur.fov_y + (target.fov_y - cur.fov_y) * t,
+        frustum_tangents: None,
         near: cur.near + (target.near - cur.near) * t,
         far: cur.far + (target.far - cur.far) * t,
     }

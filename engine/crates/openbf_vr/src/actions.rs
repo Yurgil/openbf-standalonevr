@@ -1,7 +1,8 @@
 //! OpenXR action bindings and independently tracked aim and grip poses.
 
+use crate::tracking::Pose;
 use anyhow::Result;
-use glam::{Quat, Vec2, Vec3};
+use glam::{Vec2, Vec3};
 use openxr as xr;
 
 type Session = xr::Session<xr::Vulkan>;
@@ -51,23 +52,14 @@ impl Chord {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct Pose {
-    pub position: Vec3,
-    pub orientation: Quat,
-}
-
 impl Pose {
-    pub fn from_xr(pose: xr::Posef) -> Self {
+    pub(super) fn from_xr(pose: xr::Posef) -> Self {
         let p = pose.position;
         let q = pose.orientation;
-        Self {
-            position: Vec3::new(p.x, p.y, p.z),
-            orientation: Quat::from_xyzw(q.x, q.y, q.z, q.w).normalize(),
-        }
+        Self::new([p.x, p.y, p.z], [q.x, q.y, q.z, q.w])
     }
 
-    pub fn locate(
+    pub(super) fn locate(
         space: &xr::Space,
         base: &xr::Space,
         time: xr::Time,

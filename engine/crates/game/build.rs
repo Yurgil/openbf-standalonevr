@@ -42,6 +42,22 @@ fn git_bytes(args: &[&str]) -> Option<Vec<u8>> {
 const PATHS: [&str; 4] = ["--", "..", "../../Cargo.toml", "../../Cargo.lock"];
 
 fn main() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("android") {
+        let sdk = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../android/third_party/openxr");
+        let lib = sdk.join("lib/arm64-v8a");
+        println!("cargo:rerun-if-changed=src/android/openxr.c");
+        println!("cargo:rerun-if-changed={}", sdk.join("include/openxr").display());
+        println!("cargo:rerun-if-changed={}", lib.join("libopenxr_loader.so").display());
+        cc::Build::new()
+            .file("src/android/openxr.c")
+            .include(sdk.join("include"))
+            .compile("openbf_openxr");
+        println!("cargo:rustc-link-search=native={}", lib.display());
+        for lib in ["openxr_loader", "android", "EGL", "log"] {
+            println!("cargo:rustc-link-lib={lib}");
+        }
+    }
     for p in ["HEAD", "index"] {
         if let Some(f) = git(&["rev-parse", "--path-format=absolute", "--git-path", p]) {
             println!("cargo:rerun-if-changed={f}");

@@ -122,6 +122,7 @@ fn shot(unit: u32, wc: u32) -> Event {
         weapon_class: wc,
         origin: Vec3::ZERO,
         dir: Vec3::Z,
+        trigger: None,
     }
 }
 

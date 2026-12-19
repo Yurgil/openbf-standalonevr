@@ -85,31 +85,7 @@ pub const SHELL_TEXTURES: [&str; 8] = [
     "mode_icon_ass",
     "rote_icon",
 ];
-/// Optional Galactic Conquest shell textures extracted from `SHELL.LVL` when
-/// present. Missing entries are left out without failing the bake.
-pub const GC_SHELL_TEXTURES: [&str; 21] = [
-    "rep_fleet_normal_icon",
-    "rep_fleet_normal_stroke",
-    "cis_fleet_normal_icon",
-    "cis_fleet_normal_stroke",
-    "all_fleet_normal_icon",
-    "all_fleet_normal_stroke",
-    "imp_fleet_normal_icon",
-    "imp_fleet_normal_stroke",
-    "seal_rep",
-    "seal_cis",
-    "seal_all",
-    "seal_imp",
-    "lock_icon",
-    "lane_selected",
-    "lane_unselected",
-    "planetgraphic_halo",
-    "planetgraphic_cursor",
-    "star_flare",
-    "iface_bgmeta_space",
-    "com_starport_icon",
-    "com_starport_stroke",
-];
+pub use manifest::galactic::GC_SHELL_TEXTURES;
 /// The music the start screen sets (`ifs_start` main.f2, §2).
 pub const MUSIC: &str = "shell_soundtrack";
 /// ffmpeg's `-q:v` for the frames (`[ours]` PROVISIONAL: 2-5 is visually

@@ -256,7 +256,7 @@ impl Sim {
                     .get(owner.index as usize)
                     .is_some_and(|u| u.gen == owner.gen && u.is_player),
             };
-            self.free_shots(who, t.muzzle(), t.aim_frame(), &shots);
+            self.free_shots(who, t.muzzle(), t.aim_frame(), &shots, None);
         }
     }
 

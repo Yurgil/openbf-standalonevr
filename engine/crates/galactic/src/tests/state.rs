@@ -140,20 +140,49 @@ fn a_packed_builds_galaxy_is_read_through_pak() {
     std::fs::write(&scene, "()").unwrap();
     assert!(!is_baked(&assets));
 
-    pak::mount(&assets, "gc_pak_test");
+    pak::mount(&assets, "assets_baked");
     pak::overlay::set_overlays(vec![pak::overlay::OverlayLayer {
         id: "gc_pak_test".into(),
-        mount_name: "gc_pak_test".into(),
+        mount_name: "assets_baked".into(),
         rule: pak::overlay::OverlayRule::Overrides {
             entries: BTreeMap::from([
                 ("galactic/galaxy.ron".into(), Some(galaxy)),
-                ("bf2_gal1/manifest.ron".into(), Some(scene)),
+                ("bf2_gal1/manifest.ron".into(), Some(scene.clone())),
             ]),
             scope: None,
         },
     }]);
     let found = is_baked(&assets);
     let def = load_galaxy_def(&assets.join("galactic/galaxy.ron"));
+    assert!(!crate::mount_quest_supplement(&assets, &dir).unwrap());
+    // A legacy pack has the scene only. Re-entering the Activity replaces
+    // the supplement, while the other layers and existing files survive.
+    let mut layers = pak::current_overlays();
+    let pak::OverlayRule::Overrides { entries, .. } = &mut layers[0].rule else {
+        unreachable!()
+    };
+    entries.remove("galactic/galaxy.ron");
+    let seal = "common_bf2/shell/textures/seal_rep.ktx2";
+    entries.insert(seal.into(), Some(scene));
+    pak::set_overlays(layers);
+    std::fs::create_dir_all(dir.join("textures")).unwrap();
+    for name in ["seal_rep", "lock_icon", "logo"] {
+        std::fs::write(dir.join(format!("textures/{name}.ktx2")), "new").unwrap();
+    }
+    for _ in 0..2 {
+        assert!(crate::mount_quest_supplement(&assets, &dir).unwrap());
+        assert_eq!(pak::current_overlays().len(), 2);
+        assert!(is_baked(&assets));
+        assert_eq!(pak::read_to_string(assets.join(seal)).unwrap(), "()");
+        let textures = assets.join("common_bf2/shell/textures");
+        assert_eq!(
+            pak::read_to_string(textures.join("lock_icon.ktx2")).unwrap(),
+            "new"
+        );
+        assert!(!pak::is_file(textures.join("logo.ktx2")));
+    }
+    assert!(!crate::mount_quest_supplement(&assets, &dir.join("missing")).unwrap());
+    assert!(!is_baked(&assets));
     pak::overlay::clear_overlays();
     std::fs::remove_dir_all(&dir).unwrap();
 

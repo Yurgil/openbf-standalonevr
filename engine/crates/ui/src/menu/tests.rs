@@ -921,7 +921,43 @@ fn render_options_toggle_from_shell_and_pause_options() {
             crate::pause_draw::Target::Row(index),
         );
         assert_eq!(actions, vec![MenuAction::ToggleHardShadows]);
+        for stereo in [false, true] {
+            m.quest_stereo = Some(stereo);
+            assert!(!rows(&m).contains(&Row::TerrainLod));
+        }
     }
+}
+
+#[test]
+fn quest_stereo_replaces_window_mode_but_keeps_graphics_tiers() {
+    let menu = MenuModel {
+        page: Some(PausePage::Settings(SettingsPage::Graphics)),
+        quest_stereo: Some(true),
+        ..Default::default()
+    };
+    let choices = rows(&menu);
+    assert!(choices.contains(&Row::QuestStereo));
+    assert!(!choices.contains(&Row::WindowMode));
+    assert!(choices.contains(&Row::GraphicsQuality));
+    assert_eq!(press(&menu, Row::QuestStereo), Some(MenuAction::SetQuestStereo(false)));
+    assert!(row_locked(&menu, Row::GraphicsQuality).is_none());
+    assert!(!row_help(&menu, Row::AutoQuality).unwrap().contains("Low Power Resolution"));
+}
+
+#[test]
+fn quest_graphics_pause_opens_the_hud_layout_editor() {
+    let mut model = MenuModel {
+        page: Some(PausePage::Settings(SettingsPage::Graphics)),
+        quest_stereo: Some(true),
+        ..Default::default()
+    };
+    assert!(rows(&model).contains(&Row::HudLayout));
+    assert_eq!(press(&model, Row::HudLayout), Some(MenuAction::OpenPage(PausePage::HudLayout)));
+    model.in_shell = Some("Graphics Options".into());
+    assert!(!rows(&model).contains(&Row::HudLayout));
+    model.in_shell = None;
+    model.quest_stereo = None;
+    assert!(!rows(&model).contains(&Row::HudLayout));
 }
 
 /// Issue #172: Display mode is the Graphics page's first row; Left / Right

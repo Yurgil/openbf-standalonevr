@@ -73,20 +73,198 @@ impl Drop for GpuTurn {
     }
 }
 
+#[cfg(target_os = "android")]
+pub(crate) struct AndroidOutput {
+    handle: std::ptr::NonNull<std::ffi::c_void>,
+    size: winit::dpi::PhysicalSize<u32>,
+    mono_rect: [u32; 4],
+}
+
+#[cfg(target_os = "android")]
+#[link(name = "android")]
+extern "C" {
+    fn ANativeWindow_acquire(window: *mut std::ffi::c_void);
+    fn ANativeWindow_release(window: *mut std::ffi::c_void);
+}
+
+#[cfg(target_os = "android")]
+impl AndroidOutput {
+    unsafe fn new(
+        handle: std::ptr::NonNull<std::ffi::c_void>,
+        size: winit::dpi::PhysicalSize<u32>,
+        mono_rect: [u32; 4],
+    ) -> Self {
+        unsafe { ANativeWindow_acquire(handle.as_ptr()) };
+        Self {
+            handle,
+            size,
+            mono_rect,
+        }
+    }
+}
+
+// ANativeWindow's reference is retained. The Android buffer queue and Vulkan
+// surface handle can be used by wgpu's own presentation threads.
+#[cfg(target_os = "android")]
+unsafe impl Send for AndroidOutput {}
+#[cfg(target_os = "android")]
+unsafe impl Sync for AndroidOutput {}
+
+#[cfg(target_os = "android")]
+impl Clone for AndroidOutput {
+    fn clone(&self) -> Self {
+        unsafe { Self::new(self.handle, self.size, self.mono_rect) }
+    }
+}
+
+#[cfg(target_os = "android")]
+impl Drop for AndroidOutput {
+    fn drop(&mut self) {
+        unsafe { ANativeWindow_release(self.handle.as_ptr()) };
+    }
+}
+
+#[cfg(target_os = "android")]
+impl wgpu::rwh::HasWindowHandle for AndroidOutput {
+    fn window_handle(&self) -> Result<wgpu::rwh::WindowHandle<'_>, wgpu::rwh::HandleError> {
+        let raw = wgpu::rwh::AndroidNdkWindowHandle::new(self.handle);
+        Ok(unsafe { wgpu::rwh::WindowHandle::borrow_raw(raw.into()) })
+    }
+}
+
+#[cfg(target_os = "android")]
+impl wgpu::rwh::HasDisplayHandle for AndroidOutput {
+    fn display_handle(&self) -> Result<wgpu::rwh::DisplayHandle<'_>, wgpu::rwh::HandleError> {
+        Ok(wgpu::rwh::DisplayHandle::android())
+    }
+}
+
+impl Target {
+    pub(super) fn presentation_size(&self) -> (u32, u32) {
+        match self {
+            Self::Window { config, .. } => (config.width, config.height),
+            Self::Headless { width, height, .. } => (*width, *height),
+        }
+    }
+
+    fn mono_rect(&self) -> Option<[u32; 4]> {
+        #[cfg(target_os = "android")]
+        if let Self::Window {
+            output: Some(output),
+            ..
+        } = self
+        {
+            let (width, height) = self.presentation_size();
+            return (output.mono_rect != [0, 0, width, height]).then_some(output.mono_rect);
+        }
+        match self {
+            Self::Headless { mono_rect, .. } => *mono_rect,
+            Self::Window { .. } => None,
+        }
+    }
+
+    pub(super) fn mono_size(&self) -> (u32, u32) {
+        self.mono_rect().map_or_else(
+            || self.presentation_size(),
+            |[_, _, width, height]| (width, height),
+        )
+    }
+}
+
+#[cfg(target_os = "android")]
+fn configure_android_surface(
+    surface: &wgpu::Surface<'_>,
+    device: &wgpu::Device,
+    config: &wgpu::SurfaceConfiguration,
+) -> Result<(), RenderError> {
+    // Vulkan may reject a producer buffer that fits the texture limit. Let
+    // the XR bridge retry with the compact Surface before the first frame.
+    let filters = [
+        wgpu::ErrorFilter::Validation,
+        wgpu::ErrorFilter::OutOfMemory,
+        wgpu::ErrorFilter::Internal,
+    ];
+    for filter in filters {
+        device.push_error_scope(filter);
+    }
+    surface.configure(device, config);
+    let mut error = None;
+    for _ in filters {
+        error = error.or(pollster::block_on(device.pop_error_scope()));
+    }
+    error.map_or(Ok(()), |error| Err(RenderError::Surface(error.to_string())))
+}
+
 impl Renderer {
     /// Windowed renderer. The surface takes its own `Arc` on the window, so the
     /// caller keeps ownership of theirs for event handling.
     pub fn new_windowed(window: Arc<winit::window::Window>) -> Result<Self, RenderError> {
+        Self::new_window_target(
+            window,
+            #[cfg(target_os = "android")]
+            None,
+        )
+    }
+
+    /// Render the window's UI into an Android Surface owned by the XR compositor.
+    ///
+    /// # Safety
+    /// `native_window` must be a live `ANativeWindow`. It is retained here, but
+    /// the caller must keep the XR swapchain alive until this renderer is dropped.
+    #[cfg(target_os = "android")]
+    pub unsafe fn new_android_surface(
+        window: Arc<winit::window::Window>,
+        native_window: std::ptr::NonNull<std::ffi::c_void>,
+        size: [u32; 2],
+        mono_rect: [u32; 4],
+    ) -> Result<Self, RenderError> {
+        let [width, height] = size;
+        let [x, y, mono_width, mono_height] = mono_rect;
+        if mono_width == 0
+            || mono_height == 0
+            || x.saturating_add(mono_width) > width
+            || y.saturating_add(mono_height) > height
+        {
+            return Err(RenderError::Surface(format!(
+                "invalid mono rectangle {mono_rect:?} in Android Surface {width}x{height}"
+            )));
+        }
+        let output = unsafe {
+            AndroidOutput::new(
+                native_window,
+                winit::dpi::PhysicalSize::new(width, height),
+                mono_rect,
+            )
+        };
+        Self::new_window_target(window, Some(output))
+    }
+
+    fn new_window_target(
+        window: Arc<winit::window::Window>,
+        #[cfg(target_os = "android")] output: Option<AndroidOutput>,
+    ) -> Result<Self, RenderError> {
         let turn = GpuTurn::take();
         let candidates = backend_order(wgpu::Backends::from_env(), cfg!(target_os = "windows"));
+        #[cfg(target_os = "android")]
+        let candidates = if output.is_some() {
+            vec![wgpu::Backends::VULKAN]
+        } else {
+            candidates
+        };
         let mut last_err = None;
         for (i, backends) in candidates.iter().copied().enumerate() {
             let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
                 backends,
                 ..Default::default()
             });
-            let attempt = instance
-                .create_surface(window.clone())
+            #[cfg(target_os = "android")]
+            let surface = match &output {
+                Some(output) => instance.create_surface(output.clone()),
+                None => instance.create_surface(window.clone()),
+            };
+            #[cfg(not(target_os = "android"))]
+            let surface = instance.create_surface(window.clone());
+            let attempt = surface
                 .map_err(|e| RenderError::Surface(e.to_string()))
                 .and_then(|surface| {
                     let last = i + 1 == candidates.len();
@@ -98,6 +276,10 @@ impl Renderer {
                 Ok((surface, adapter, device, queue)) => {
                     return Self::finish_windowed(
                         window, surface, adapter, device, queue, false, turn,
+                        #[cfg(target_os = "android")]
+                        Some(instance),
+                        #[cfg(target_os = "android")]
+                        output,
                     );
                 }
                 Err(err) => {
@@ -131,6 +313,10 @@ impl Renderer {
             queue,
             true,
             GpuTurn::take(),
+            #[cfg(target_os = "android")]
+            None,
+            #[cfg(target_os = "android")]
+            None,
         )
     }
 
@@ -142,6 +328,8 @@ impl Renderer {
         queue: wgpu::Queue,
         unpaced: bool,
         turn: GpuTurn,
+        #[cfg(target_os = "android")] instance: Option<wgpu::Instance>,
+        #[cfg(target_os = "android")] output: Option<AndroidOutput>,
     ) -> Result<Self, RenderError> {
         // sRGB surface format selection: an earlier wgpu project's context.rs `from_parts`.
         let caps = surface.get_capabilities(&adapter);
@@ -166,6 +354,8 @@ impl Renderer {
             caps.alpha_modes
         );
         let size = window.inner_size();
+        #[cfg(target_os = "android")]
+        let size = output.as_ref().map_or(size, |output| output.size);
         let no_vsync = std::env::var("OPENBF_NO_VSYNC").ok();
         let present_mode = pick_present_mode(
             no_vsync.as_deref().or(unpaced.then_some("1")),
@@ -200,6 +390,20 @@ impl Renderer {
             view_formats,
             desired_maximum_frame_latency: 2,
         };
+        #[cfg(target_os = "android")]
+        if output.is_some() {
+            let limit = device.limits().max_texture_dimension_2d;
+            if config.width > limit || config.height > limit {
+                return Err(RenderError::Surface(format!(
+                    "Android Surface {}x{} exceeds GPU texture limit {limit}",
+                    config.width, config.height,
+                )));
+            }
+            configure_android_surface(&surface, &device, &config)?;
+        } else {
+            surface.configure(&device, &config);
+        }
+        #[cfg(not(target_os = "android"))]
         surface.configure(&device, &config);
 
         let info = adapter.get_info();
@@ -221,17 +425,24 @@ impl Renderer {
             info.driver_info,
             caps.present_modes,
         );
+        let caps = AdapterCaps::of(&adapter);
         Self::finish_init(
             device,
             queue,
             Target::Window {
-                surface,
+                surface: Some(surface),
                 config,
                 window,
+                #[cfg(target_os = "android")]
+                instance,
+                #[cfg(target_os = "android")]
+                adapter,
+                #[cfg(target_os = "android")]
+                output,
             },
             format,
             info,
-            AdapterCaps::of(&adapter),
+            caps,
             turn,
         )
     }
@@ -254,6 +465,68 @@ impl Renderer {
             ..Default::default()
         });
         let (adapter, device, queue) = request_device(&instance, None, backends, true)?;
+        Self::new_offscreen(
+            &adapter,
+            device,
+            queue,
+            [width, height],
+            HEADLESS_FORMAT,
+            None,
+            turn,
+        )
+    }
+
+    /// Create the compositor-sized headless atlas for a stereo bench.
+    pub fn new_headless_stereo(eye_width: u32, height: u32) -> Result<Self, RenderError> {
+        Self::new_headless(
+            eye_width
+                .checked_mul(2)
+                .ok_or_else(|| RenderError::BadTexture("stereo target width overflow".into()))?,
+            height,
+        )
+    }
+
+    /// Builds the offscreen atlas on the same device and queue as the OpenXR session.
+    #[cfg(target_os = "android")]
+    pub fn new_xr_atlas(
+        adapter: &wgpu::Adapter,
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        size: [u32; 2],
+        format: wgpu::TextureFormat,
+        mono_rect: [u32; 4],
+    ) -> Result<(Self, wgpu::Texture), RenderError> {
+        let mono_rect = (mono_rect != [0, 0, size[0], size[1]]).then_some(mono_rect);
+        let renderer = Self::new_offscreen(
+            adapter,
+            device,
+            queue,
+            size,
+            format,
+            mono_rect,
+            GpuTurn::take(),
+        )?;
+        let Target::Headless { texture, .. } = &renderer.target else {
+            unreachable!()
+        };
+        let atlas = texture.clone();
+        Ok((renderer, atlas))
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn xr_device_features(adapter: &wgpu::Adapter) -> wgpu::Features {
+        wanted_features(adapter)
+    }
+
+    fn new_offscreen(
+        adapter: &wgpu::Adapter,
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        [width, height]: [u32; 2],
+        format: wgpu::TextureFormat,
+        mono_rect: Option<[u32; 4]>,
+        turn: GpuTurn,
+    ) -> Result<Self, RenderError> {
         let limit = device.limits().max_texture_dimension_2d;
         if width > limit || height > limit {
             return Err(RenderError::BadTexture(format!(
@@ -266,10 +539,10 @@ impl Renderer {
             &device,
             "headless color",
             [width, height],
-            HEADLESS_FORMAT,
+            format,
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             // For the HUD pass (`Renderer::display_view_format`).
-            &[HEADLESS_FORMAT.remove_srgb_suffix()],
+            &[format.remove_srgb_suffix()],
         );
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
@@ -281,8 +554,9 @@ impl Renderer {
                 view,
                 width,
                 height,
+                mono_rect,
             },
-            HEADLESS_FORMAT,
+            format,
             info,
             AdapterCaps::of(&adapter),
             turn,
@@ -308,6 +582,18 @@ impl Renderer {
     ) -> Result<SkinnedMeshHandle, RenderError> {
         let mesh = GpuMesh::upload_skinned(&self.device, data)?;
         self.skinned_meshes.push(mesh);
+        Ok(SkinnedMeshHandle(self.skinned_meshes.len() as u32 - 1))
+    }
+
+    /// Reuse a skinned mesh's vertex buffer with a different triangle list.
+    pub fn add_skinned_mesh_indices(
+        &mut self,
+        mesh: SkinnedMeshHandle,
+        indices: &[u32],
+    ) -> Result<SkinnedMeshHandle, RenderError> {
+        let source = &self.skinned_meshes[mesh.0 as usize];
+        let variant = source.with_skinned_indices(&self.device, indices)?;
+        self.skinned_meshes.push(variant);
         Ok(SkinnedMeshHandle(self.skinned_meshes.len() as u32 - 1))
     }
 
@@ -361,11 +647,33 @@ impl Renderer {
 
     // ── Misc ─────────────────────────────────────────────────────────────────
 
-    /// Current target size in pixels.
+    /// Logical mono view in pixels. On Quest this can be a crop of the XR atlas.
     pub fn size(&self) -> (u32, u32) {
+        self.target.mono_size()
+    }
+
+    /// The full window, XR atlas or headless texture size.
+    pub fn presentation_size(&self) -> (u32, u32) {
+        self.target.presentation_size()
+    }
+
+    /// Top-left mono rectangle when the XR compositor consumes only a crop.
+    pub(crate) fn mono_presentation_rect(&self) -> Option<[u32; 4]> {
+        self.target.mono_rect()
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn android_surface_limits(&self) -> Option<(u32, u32)> {
         match &self.target {
-            Target::Window { config, .. } => (config.width, config.height),
-            Target::Headless { width, height, .. } => (*width, *height),
+            Target::Window {
+                adapter,
+                output: Some(_),
+                ..
+            } => Some((
+                adapter.limits().max_texture_dimension_2d,
+                self.device.limits().max_texture_dimension_2d,
+            )),
+            _ => None,
         }
     }
 
@@ -374,6 +682,16 @@ impl Renderer {
     /// keeps the swapchain: some platforms send one on focus or activation,
     /// and rebuilding the swapchain there can show as a blink (#142).
     pub fn resize(&mut self, width: u32, height: u32) {
+        #[cfg(target_os = "android")]
+        if matches!(
+            self.target,
+            Target::Window {
+                output: Some(_),
+                ..
+            }
+        ) {
+            return;
+        }
         if resize_wanted(self.size(), (width, height)) {
             self.reconfigure_window(width, height);
         }
@@ -384,7 +702,9 @@ impl Renderer {
     /// out-of-date surface and a frame presented at a stale size.
     pub(crate) fn reconfigure_window(&mut self, width: u32, height: u32) {
         if let Target::Window {
-            surface, config, ..
+            surface: Some(surface),
+            config,
+            ..
         } = &mut self.target
         {
             config.width = width;
@@ -397,9 +717,75 @@ impl Renderer {
         }
     }
 
+    /// Release the swapchain before Android destroys its native window. The
+    /// device and all resources associated with the current round stay live.
+    #[cfg(target_os = "android")]
+    pub fn suspend_surface(&mut self) {
+        self.held_frame = None;
+        if let Target::Window { surface, .. } = &mut self.target {
+            *surface = None;
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn surface_suspended(&self) -> bool {
+        matches!(self.target, Target::Window { surface: None, .. })
+    }
+
+    /// The new Android native window must accept the original pipeline's format.
+    #[cfg(target_os = "android")]
+    pub fn resume_surface(&mut self) -> Result<(), RenderError> {
+        let Target::Window {
+            surface,
+            config,
+            window,
+            instance,
+            adapter,
+            output,
+        } = &mut self.target
+        else {
+            return Ok(());
+        };
+        if surface.is_some() {
+            return Ok(());
+        }
+        let resumed = match output {
+            Some(output) => instance
+                .as_ref()
+                .ok_or_else(|| RenderError::Surface("missing Android instance".into()))?
+                .create_surface(output.clone()),
+            None => instance
+                .as_ref()
+                .ok_or_else(|| RenderError::Surface("missing Android instance".into()))?
+                .create_surface(window.clone()),
+        }
+        .map_err(|error| RenderError::Surface(error.to_string()))?;
+        let caps = resumed.get_capabilities(adapter);
+        if !caps.formats.contains(&config.format)
+            || !caps.usages.contains(config.usage)
+            || !caps.alpha_modes.contains(&config.alpha_mode)
+            || !caps.present_modes.contains(&config.present_mode)
+        {
+            return Err(RenderError::Surface(
+                "resumed Android surface changed capabilities".into(),
+            ));
+        }
+        let size = output
+            .as_ref()
+            .map_or_else(|| window.inner_size(), |output| output.size);
+        *surface = Some(resumed);
+        self.reconfigure_window(size.width.max(1), size.height.max(1));
+        Ok(())
+    }
+
     /// The window's current inner size (`None` headless).
     pub(crate) fn window_size(&self) -> Option<(u32, u32)> {
         match &self.target {
+            #[cfg(target_os = "android")]
+            Target::Window {
+                output: Some(output),
+                ..
+            } => Some((output.size.width, output.size.height)),
             Target::Window { window, .. } => {
                 let size = window.inner_size();
                 Some((size.width, size.height))
@@ -415,7 +801,7 @@ impl Renderer {
     pub fn display_view_format(&self) -> Option<wgpu::TextureFormat> {
         match &self.target {
             Target::Window { config, .. } => config.view_formats.first().copied(),
-            Target::Headless { .. } => Some(HEADLESS_FORMAT.remove_srgb_suffix()),
+            Target::Headless { .. } => Some(self.format.remove_srgb_suffix()),
         }
     }
 
@@ -487,11 +873,7 @@ fn request_device(
         )));
     }
 
-    let required_features = crate::gpu_timer::wanted_features(&adapter)
-        | (adapter.features()
-            & (wgpu::Features::DEPTH32FLOAT_STENCIL8
-                | wgpu::Features::DEPTH_CLIP_CONTROL
-                | wgpu::Features::TEXTURE_COMPRESSION_BC));
+    let required_features = wanted_features(&adapter);
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
         label: Some("swbf render device"),
         // Timestamp queries only for `OPENBF_GPU_TIMING=1` (`gpu_timer.rs`).
@@ -503,6 +885,14 @@ fn request_device(
     }))
     .map_err(|e| RenderError::Device(e.to_string()))?;
     Ok((adapter, device, queue))
+}
+
+fn wanted_features(adapter: &wgpu::Adapter) -> wgpu::Features {
+    crate::gpu_timer::wanted_features(adapter)
+        | (adapter.features()
+            & (wgpu::Features::DEPTH32FLOAT_STENCIL8
+                | wgpu::Features::DEPTH_CLIP_CONTROL
+                | wgpu::Features::TEXTURE_COMPRESSION_BC))
 }
 
 /// BC textures upload as blocks when the device has the feature, unless

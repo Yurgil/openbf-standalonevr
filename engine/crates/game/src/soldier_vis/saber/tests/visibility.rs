@@ -98,6 +98,8 @@ fn scene(edges: usize, hidden_edges: u8) -> (WalkSim, SoldierVisuals) {
         hp_weapons: Some(0),
         groups: vec![],
         cloths: vec![],
+        tracked_parts: None,
+        tracked_rig: None,
     });
     let u = &walk.sim.units[player];
     let class = usize::from(u.spec.class);

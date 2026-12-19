@@ -137,7 +137,11 @@ impl App {
             return Ok(());
         }
         let battle = self.in_battle() && self.netplay.is_none();
-        let walk = self.walk.as_ref().filter(|_| battle).map(|(walk, _)| walk);
+        let walk = self
+            .walk
+            .as_ref()
+            .filter(|_| battle)
+            .map(|(walk, _)| walk.as_ref());
         let stereo_allowed = !self.paused && walk.is_some_and(live_view);
         let tracked_guns = match (walk, self.soldier_vis.as_ref()) {
             (Some(walk), Some(vis)) if stereo_allowed => vis.tracked_guns(walk),

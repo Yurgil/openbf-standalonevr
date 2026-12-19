@@ -110,6 +110,7 @@ pub mod team_bonus;
 pub mod think_pool;
 mod tow;
 pub mod trace;
+mod tracked_infantry;
 mod traffic;
 mod turrets;
 mod vehicles;
@@ -172,7 +173,7 @@ pub use spawn::{
 };
 pub use state::{
     omni_radius_for, AssistProfile, Call, Cheats, DeathCause, Event, Hazard, MissionAi, NavStats,
-    Sim, TickCost, UnitCost, BLAST_AGE, HAZARD_RADIUS, OUTCOME_DRAW, SNIPE_SUITABILITY_DEFAULT,
+    ShotTrigger, Sim, TickCost, UnitCost, BLAST_AGE, HAZARD_RADIUS, OUTCOME_DRAW, SNIPE_SUITABILITY_DEFAULT,
     STATIC_DIGEST_GROUPS,
 };
 pub use stations::{
@@ -182,6 +183,7 @@ pub use stations::{
 pub use target_hints::{TargetHint, TargetHints};
 pub use team_bonus::{TeamBonusConfig, TeamBonusKind, TeamBonuses};
 pub use tow::TowCable;
+pub use tracked_infantry::{TrackedArmReach, TrackedInfantry, TrackedWeapon, TrackedWeaponMount};
 pub use weak_lock::{GROUND_WEAK_SPOT_FACTOR, HEAVY_WALKER_WEAK_SPOT_FACTOR};
 
 #[cfg(test)]

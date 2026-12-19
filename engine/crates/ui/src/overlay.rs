@@ -30,6 +30,9 @@ pub struct EguiOverlay {
     covers_monitor: bool,
     /// Issue #182: frames left in which the cursor is applied again.
     reassert: CursorReassert,
+    surface_size: Option<[u32; 2]>,
+    #[cfg(target_os = "android")]
+    quest_pointer: Option<[f32; 2]>,
 }
 
 /// Issue #182: how long the cursor is applied again after a display,
@@ -173,6 +176,8 @@ impl EguiOverlay {
         Self {
             ctx,
             state: Some(state),
+            #[cfg(target_os = "android")]
+            quest_pointer: None,
             renderer,
             window_cursor: None,
             cursor_visible: true,
@@ -185,6 +190,7 @@ impl EguiOverlay {
             os_shown: false,
             covers_monitor: false,
             reassert: CursorReassert::default(),
+            surface_size: None,
         }
     }
 
@@ -199,6 +205,8 @@ impl EguiOverlay {
         Self {
             ctx,
             state: None,
+            #[cfg(target_os = "android")]
+            quest_pointer: None,
             window_cursor: None,
             cursor_visible: true,
             cursor_dirty: false,
@@ -210,6 +218,7 @@ impl EguiOverlay {
             os_shown: false,
             covers_monitor: false,
             reassert: CursorReassert::default(),
+            surface_size: None,
             renderer: egui_wgpu::Renderer::new(
                 device,
                 format,
@@ -221,6 +230,11 @@ impl EguiOverlay {
     /// The egui context (texture uploads for images).
     pub fn ctx(&self) -> &egui::Context {
         &self.ctx
+    }
+
+    /// Use the compositor surface's dimensions when it differs from the window.
+    pub fn set_surface_size(&mut self, size: [u32; 2]) {
+        self.surface_size = Some(size);
     }
 
     /// Let the game own the native cursor instead of egui's widget icons.
@@ -257,6 +271,12 @@ impl EguiOverlay {
     pub fn set_cursor_visible(&mut self, visible: bool) {
         self.cursor_dirty |= self.cursor_visible != visible;
         self.cursor_visible = visible;
+    }
+
+    /// Controller-ray hit in mono-renderer pixels, independent of the OS cursor.
+    #[cfg(target_os = "android")]
+    pub fn set_quest_pointer(&mut self, point: Option<[f32; 2]>) {
+        self.quest_pointer = point;
     }
 
     /// Feed a window event; true when egui consumed it (pointer over a panel).
@@ -306,6 +326,13 @@ impl EguiOverlay {
             );
         };
         let mut raw = state.take_egui_input(window);
+        if let Some([width, height]) = self.surface_size {
+            let scale = window.scale_factor() as f32;
+            raw.screen_rect = Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(width as f32 / scale, height as f32 / scale),
+            ));
+        }
         let virtual_cursor = self.controller_pointer.is_some();
         update_controller_pointer(
             &mut raw,
@@ -344,8 +371,21 @@ impl EguiOverlay {
             None
         };
         let mut ui = ui;
+        #[cfg(target_os = "android")]
+        let quest_pointer = self.quest_pointer;
         let mut out = self.ctx.run(raw, |ctx| {
             ui(ctx);
+            #[cfg(target_os = "android")]
+            if let Some([x, y]) = quest_pointer {
+                let painter = ctx.layer_painter(egui::LayerId::new(
+                    egui::Order::Debug,
+                    egui::Id::new("quest_menu_pointer"),
+                ));
+                let point = egui::pos2(x, y) / ctx.pixels_per_point();
+                let radius = ctx.content_rect().height() * 0.005;
+                painter.circle_filled(point, radius + 1.0, egui::Color32::BLACK);
+                painter.circle_filled(point, radius, egui::Color32::WHITE);
+            }
             if let Some((texture, side, hotspot)) = &soft {
                 if let Some(pos) = ctx.input(|i| i.pointer.hover_pos()) {
                     paint_software_cursor(ctx, texture, *side, *hotspot, pos);

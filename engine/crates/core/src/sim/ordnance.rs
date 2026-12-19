@@ -4,7 +4,7 @@
 //! flight, sweep, contact, fuse and blast (§4, [`crate::sticky`]).
 
 use super::input::{buttons, PadState, TrackedShot, TrackedThrow};
-use super::state::{Event, Sim};
+use super::state::{Event, ShotTrigger, Sim};
 use crate::collision::{ray_terrain_ps2, HullFilter, Layers};
 use crate::fmath::FloatExt;
 use crate::projectile::{Bolt, Hit, Shooter, TERRAIN_RAY_STEP};
@@ -111,7 +111,13 @@ impl Sim {
             if self.tick_repair_weapon(i, Some(k), Some(k) == cur1 && held1, blocked, dt) {
                 continue;
             }
-            let held = Some(k) == cur1 && held1;
+            let tracking_lost = Some(k) == cur1 && self.tracked_trigger_blocked(i, 1, class);
+            if tracking_lost {
+                let weapon = &mut self.units[i].held[k].state;
+                weapon.fire_cmd = 0;
+                weapon.salvo_counter = 0;
+            }
+            let held = Some(k) == cur1 && held1 && !tracking_lost;
             if self.cloak_input(i, Some(k), held, blocked) {
                 continue;
             }
@@ -121,7 +127,7 @@ impl Sim {
             let remote = self.remote_input(i, Some(k), held, blocked);
             let input = FireInput {
                 held: held && !remote,
-                blocked,
+                blocked: blocked || tracking_lost,
                 infinite_ammo: infinite,
                 no_reload,
                 ai_dispersion: None,
@@ -254,7 +260,13 @@ impl Sim {
 
     /// Bind presentation identity at the event producer, before rounds can be
     /// removed or become indistinguishable from another pellet's physics.
-    pub(super) fn note_bolt_shot(&mut self, bolt: &mut Bolt, origin: Vec3, dir: Vec3) {
+    pub(super) fn note_bolt_shot(
+        &mut self,
+        bolt: &mut Bolt,
+        origin: Vec3,
+        dir: Vec3,
+        trigger: Option<ShotTrigger>,
+    ) {
         bolt.visual_shot = Some(crate::projectile::VisualShot {
             tick: self.tick,
             event: self.events.len(),
@@ -264,6 +276,7 @@ impl Sim {
             weapon_class: bolt.weapon_class as u32,
             origin,
             dir,
+            trigger,
         });
     }
 
@@ -280,6 +293,17 @@ impl Sim {
         let u = &self.units[i];
         let class = held_slot.map_or(u.weapon_class, |k| u.held[k].class);
         let unit = self.handle(i);
+        let trigger = u.is_player.then(|| {
+            if held_slot.is_some_and(|k| u.held[k].channel == 1) {
+                ShotTrigger::Secondary
+            } else {
+                ShotTrigger::Primary
+            }
+        });
+        let quest_shot = self.weapon_classes[class]
+            .uses_tracked_aim()
+            .then(|| self.tracked_shot(i, usize::from(held_slot.is_some())))
+            .flatten();
         let tracked = tracked
             .filter(|_| matches!(u.controller, Controller::Player { .. }) && u.droideka.is_none())
             .and_then(|pose| {
@@ -304,10 +328,12 @@ impl Sim {
                 )
             }
             None => {
-                let (origin, frame) = self.shot_frame(i);
+                let (origin, frame) = quest_shot.unwrap_or_else(|| self.shot_frame(i));
                 (origin, frame, Hit::None)
             }
         };
+        let tracked_frame =
+            (tracked.is_some() || quest_shot.is_some()).then_some((origin, (fwd, right, up)));
         let who = Shooter {
             owner: unit,
             team: self.units[i].team,
@@ -323,7 +349,7 @@ impl Sim {
             // round, BF1's smuggler's mortar) is launched.
             let stage = self.weapon_classes[class].stage_index(class, usize::from(spec.stage));
             if self.weapon_classes[stage].guided.is_some() {
-                self.launch_guided(i, stage);
+                self.launch_guided(i, stage, tracked_frame, trigger);
                 continue;
             }
             if self.weapon_classes[stage].remote.is_some() {
@@ -358,7 +384,7 @@ impl Sim {
             let wc = &self.weapon_classes[stage];
             if wc.emitter.as_ref().is_some_and(|e| e.is_cone()) {
                 self.units[i].last_shot_tick = self.tick;
-                self.fire_emitter(i, stage, spec.charge);
+                self.fire_emitter_from(i, stage, spec.charge, tracked_frame, trigger);
                 continue;
             }
             if self.weapon_classes[stage].mine.is_some() {
@@ -378,7 +404,12 @@ impl Sim {
                 self.units[i].last_shot_tick = self.tick;
             }
             if sticky {
-                self.launch(i, stage, spec.charge);
+                self.launch(
+                    i,
+                    stage,
+                    spec.charge,
+                    tracked_frame.map(|(at, (dir, _, _))| (at, dir)),
+                );
                 continue;
             }
             // BF2's secondary ordnance (`SecondaryOrdnanceName`): count the
@@ -463,7 +494,7 @@ impl Sim {
                     Some(crate::missile::MissileTarget::Vehicle(vh))
                         if who.is_player && !self.space_round() =>
                     {
-                        let (eye, aim) = self.units[i].aim_ray(self.ground_rules, self.views());
+                        let (eye, aim) = self.foot_aim_ray(i);
                         self.weak_part(vh, eye, aim).map(|(k, _)| k)
                     }
                     _ => None,
@@ -487,7 +518,7 @@ impl Sim {
             bolt.tracked_origin = tracked.is_some();
             let beam_blocked =
                 obstruction != Hit::None && self.weapon_classes[stage].ordnance.beam.is_some();
-            self.note_bolt_shot(&mut bolt, origin, dir);
+            self.note_bolt_shot(&mut bolt, origin, dir, trigger);
             if beam_blocked {
                 self.bolts.push(bolt);
             } else {
@@ -597,13 +628,13 @@ impl Sim {
     /// One shot of weapon class `wc` from unit `i`, when that weapon throws:
     /// spawn the grenade (§3.3) and say so. `false` for a weapon that fires
     /// bolts — the caller's business.
-    pub(super) fn launch(&mut self, i: usize, wc: usize, charge: f32) -> bool {
+    fn launch(&mut self, i: usize, wc: usize, charge: f32, tracked: Option<(Vec3, Vec3)>) -> bool {
         let class = &self.weapon_classes[wc];
         if class.ordnance.sticky.is_none() {
             return false;
         }
         let u = &self.units[i];
-        let (aim, _, _) = u.aim_frame();
+        let aim = tracked.map_or_else(|| u.aim_frame().0, |(_, dir)| dir);
         let thrown = class.thrown;
         // A human's throw is lifted by ShotElevate; a bot's aim is used as it
         // is (B1 215847-215862, the owner's player index).
@@ -624,7 +655,10 @@ impl Sim {
         } else {
             1.0
         };
-        let origin = u.launch_origin(thrown.and_then(|t| t.release_hand(scale)));
+        let origin = tracked.map_or_else(
+            || u.launch_origin(thrown.and_then(|t| t.release_hand(scale))),
+            |(at, _)| at,
+        );
         let velocity = dir * class.ordnance.charged(charge).velocity;
         self.launch_sticky(i, wc, charge, origin, velocity);
         true

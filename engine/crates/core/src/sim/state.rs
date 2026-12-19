@@ -228,6 +228,8 @@ pub(crate) struct TeamRowsCache {
 #[derive(Clone)]
 pub struct Sim {
     pub tick: u64,
+    /// Live local input, updated by the XR front end before stepping the round.
+    pub tracked_infantry: Option<super::TrackedInfantry>,
     /// The round's difficulty tier (PLAN §Saves: host authority). SIM STATE —
     /// it decides every bot's skill at spawn and the two human layers, so it
     /// is HASHED (one byte, right after `tick`). Default `Normal`.
@@ -1291,6 +1293,7 @@ impl Sim {
             ground_rules: crate::soldier::GroundRules::Bf2,
             team_handicap_on: true,
             netplay_rows: false,
+            tracked_infantry: None,
             rng: SimRng::new(seed),
             // Independent generator; decorrelated seed so the two streams
             // don't start on the same word.

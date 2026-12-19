@@ -1194,6 +1194,14 @@ fn panel() -> Frame {
         .corner_radius(4.0)
 }
 
+/// Magazine readout at the lower-right edge of the first-person stereo HUD.
+pub fn draw_magazine(ctx: &egui::Context, rect: egui::Rect, layout: &crate::hud_layout::Layout,
+    rounds: u32, capacity: u32) {
+    use crate::hud_layout::{preview_label, Element, MAGAZINE_ANCHOR};
+    preview_label(ctx, rect, layout, Element::Magazine, MAGAZINE_ANCHOR,
+        &format!("{rounds} / {capacity}"));
+}
+
 /// How long the controller notice stays up, then how long it fades (#203).
 pub const PAD_WARNING_SECS: f64 = 8.0;
 const PAD_WARNING_FADE: f64 = 1.0;
@@ -1795,6 +1803,35 @@ mod tests {
         hud.advance(0.25);
         assert_eq!(hud.elems[a].text, "Pistol");
         assert_eq!(hud.elems[a].fader.alpha(), 1.0);
+    }
+
+    #[test]
+    fn magazine_shows_live_count_even_when_empty_at_the_stereo_edge() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::splat(1664.0));
+        for (rounds, label) in [(12, "12 / 30"), (0, "0 / 30"), (30, "30 / 30")] {
+            let out = ctx.run(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ctx| draw_magazine(ctx, screen, &Default::default(), rounds, 30),
+            );
+            let [background, text] = out.shapes.as_slice() else {
+                panic!("expected the magazine background and text");
+            };
+            let egui::Shape::Rect(background) = &background.shape else {
+                panic!("expected the magazine background");
+            };
+            let egui::Shape::Text(text) = &text.shape else {
+                panic!("expected the magazine count");
+            };
+            assert_eq!(text.galley.job.text, label);
+            assert!(screen.contains_rect(background.rect));
+            assert!(background.rect.min.x > 0.75 * screen.width());
+            assert!(background.rect.max.x < 0.96 * screen.width());
+            assert!(background.rect.min.y > 0.8 * screen.height());
+        }
     }
 
     /// The egui overlay also lays out at wide aspects.

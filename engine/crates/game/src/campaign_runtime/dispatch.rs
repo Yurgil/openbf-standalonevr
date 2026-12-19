@@ -7,7 +7,20 @@
 use super::*;
 
 impl CampaignRuntime {
+    fn acklay_objective_handler(&self, kind: EventKind, key: &EventKey) -> Option<usize> {
+        if kind == EventKind::ObjectKill
+            && self.w.map == "fel1"
+            && key.class.as_deref() == Some("geo_inf_acklay")
+        {
+            if let Value::Ud(Ud::Handler(id)) = self.interp.global("Objective2AcklayKill") {
+                return Some(id as usize);
+            }
+        }
+        None
+    }
+
     fn fire(&mut self, sim: &mut Sim, kind: EventKind, key: &EventKey, args: Vec<Value>) {
+        let acklay_objective = self.acklay_objective_handler(kind, key);
         let ids: Vec<usize> = self
             .w
             .handlers
@@ -21,11 +34,19 @@ impl CampaignRuntime {
                 continue;
             }
             let f = self.w.handlers[i].func.clone();
+            let mut args = args.clone();
+            // Felucia advances this counter only for human kills. All six
+            // acklay deaths must count, including the acklay-on-acklay kill
+            // observed on Quest. Keep the real credit for other callbacks.
+            // OURS, replace: a stock script that counts the deaths directly.
+            if acklay_objective == Some(i) {
+                args[1] = char_value(self.w.player.index);
+            }
             let mut ctx = Ctx {
                 w: &mut self.w,
                 sim,
             };
-            if let Err(e) = self.interp.call_value(&mut ctx, &f, args.clone()) {
+            if let Err(e) = self.interp.call_value(&mut ctx, &f, args) {
                 ctx.w.report(&e.0);
             }
         }
@@ -98,25 +119,6 @@ impl CampaignRuntime {
                     self.w.note_hit(obj, weapon);
                     let key = self.w.obj_key(sim, obj);
                     let k = char_value(shooter.index);
-                    // WORKAROUND for a bug in the original fel1c_c script: its
-                    // 6-acklay counter only advances for a killer that passes
-                    // `IsCharacterHuman`, so allied AI kills leave the count
-                    // at 6 and the second wave is never requested. The port's
-                    // allies reliably get those kills. Credit an acklay kill
-                    // by the player's side to the player so the script's own
-                    // counter advances. Details and original-game evidence:
-                    // analysis/re-bf2-campaign-kill-credit.md.
-                    // OURS, replace: upstream script fix that counts friendly
-                    // kills, or an authored player-only acklay damage rule.
-                    let k = if key.class.as_deref() == Some("geo_inf_acklay")
-                        && sim
-                            .unit(shooter)
-                            .is_some_and(|u| sim.allied(u.team, self.w.player_team))
-                    {
-                        char_value(self.w.player.index)
-                    } else {
-                        k
-                    };
                     self.w.clear_obj_markers(obj);
                     self.fire(
                         sim,

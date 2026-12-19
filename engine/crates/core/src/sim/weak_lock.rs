@@ -188,7 +188,7 @@ impl Sim {
         let LockTarget::Aim(AimTarget::Vehicle(vh)) = t else {
             return None;
         };
-        let (eye, dir) = self.units[i].aim_ray(self.ground_rules, self.views());
+        let (eye, dir) = self.foot_aim_ray(i);
         self.weak_part(vh, eye, dir)
     }
 }

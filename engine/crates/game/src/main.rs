@@ -248,7 +248,7 @@ mod timed_battle;
 #[path = "main/timed_voice.rs"]
 mod timed_voice;
 #[path = "main/windowed.rs"]
-mod windowed;
+pub(crate) mod windowed;
 
 use anyhow::{anyhow, bail, Context, Result};
 use core::sim::{InputLog, PadState, Sim};

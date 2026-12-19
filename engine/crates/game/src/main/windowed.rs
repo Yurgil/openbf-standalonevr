@@ -8,9 +8,24 @@
 mod display;
 #[path = "windowed/events.rs"]
 mod events;
+#[cfg(any(target_os = "android", test))]
+#[path = "windowed/quest_presentation.rs"]
+mod quest_presentation;
+#[cfg(target_os = "android")]
+#[path = "windowed/quest_view.rs"]
+mod quest_view;
 #[path = "windowed/split.rs"]
 // `pub(crate)`: the detailed bench draws its split frames with `render_views`.
 pub(crate) mod split;
+#[cfg(any(target_os = "android", test))]
+#[path = "windowed/touch_battle_map.rs"]
+mod touch_battle_map;
+#[cfg(any(target_os = "android", test))]
+#[path = "windowed/touch_orders.rs"]
+mod touch_orders;
+#[cfg(any(target_os = "android", test))]
+#[path = "windowed/touch_hero.rs"]
+mod touch_hero;
 #[path = "windowed/xr.rs"]
 mod xr;
 
@@ -21,9 +36,8 @@ use super::extensions_host::ResolvedStartup;
 #[cfg(test)]
 use super::battle::load_and_upload;
 use super::battle::{
-    hud_model, hud_model_for_view, load_hud_view, make_walk, spawn_model, spawn_screen_up,
-    squad_icons, stats_pages, upload_world_marker_assets, walk_draws, world_objective_draws,
-    WorldMarkerAssets,
+    hud_model, load_hud_view, make_walk, spawn_model, spawn_screen_up, squad_icons, stats_pages,
+    upload_world_marker_assets, walk_draws, world_objective_draws, WorldMarkerAssets,
 };
 use super::{BattleSetup, ViewerArgs};
 use anyhow::Result;
@@ -459,14 +473,14 @@ mod idle;
 /// The LAN session (issue #168).
 #[path = "windowed/lan.rs"]
 mod lan;
+/// LAN Galactic Conquest on the galaxy pages (issue #168).
+#[path = "windowed/lan_gc.rs"]
+mod lan_gc;
 #[path = "windowed/load_notice.rs"]
 mod load_notice;
 /// The multiplayer pages and the lobby (issue #168).
 #[path = "windowed/lobby.rs"]
 mod lobby;
-/// LAN Galactic Conquest on the galaxy pages (issue #168).
-#[path = "windowed/lan_gc.rs"]
-mod lan_gc;
 #[path = "windowed/mouse.rs"]
 mod mouse;
 #[path = "windowed/spawn_feedback.rs"]
@@ -501,7 +515,7 @@ use loading::Loading;
 /// last image (issue #168, `lan.rs` module rules): shown at the host's start.
 struct Held {
     setup: BattleSetup,
-    walk: WalkSim,
+    walk: Box<WalkSim>,
     cube: MeshHandle,
     gpu: SceneGpu,
     /// When the install finished.
@@ -720,6 +734,7 @@ struct App {
     feed: game::event_feed::EventFeed,
     paused: bool,
     pause_menu: game::pause::PauseMenu,
+    hud_editor: Option<ui::hud_layout::Editor>,
     controls: Option<front::Controls>,
     /// The keyboard and mouse's context: the keyboard player's own unit's.
     binding_context: Option<ui::menu::ControlContext>,
@@ -906,7 +921,7 @@ struct App {
     renderer: Option<Renderer>,
     failure: Option<anyhow::Error>,
     gpu: Option<SceneGpu>,
-    walk: Option<(WalkSim, MeshHandle)>,
+    walk: Option<(Box<WalkSim>, MeshHandle)>,
     /// Animated soldier models (per team) — `None` before a battle starts.
     soldier_vis: Option<game::soldier_vis::SoldierVisuals>,
     /// The spawn screens' 3-D soldiers (card SSELB).
@@ -916,6 +931,28 @@ struct App {
     deka_vis: game::viewer::DroidekaVisuals,
     gilrs: Option<gilrs::Gilrs>,
     rumble_effect: Option<gilrs::ff::Effect>,
+    #[cfg(target_os = "android")]
+    xr: Option<std::rc::Rc<game::android::openxr::OpenXr>>,
+    #[cfg(target_os = "android")]
+    touch: game::android::openxr::TouchSample,
+    #[cfg(target_os = "android")]
+    touch_armed: bool,
+    #[cfg(target_os = "android")]
+    touch_arms: u32,
+    #[cfg(target_os = "android")]
+    touch_battle_map: touch_battle_map::TouchBattleMap,
+    #[cfg(target_os = "android")]
+    touch_orders: touch_orders::TouchOrders,
+    #[cfg(target_os = "android")]
+    touch_hero: touch_hero::TouchHero,
+    #[cfg(target_os = "android")]
+    android_spawn_logged: bool,
+    #[cfg(target_os = "android")]
+    quest_view: quest_view::QuestView,
+    #[cfg(target_os = "android")]
+    quest_pointer: quest_presentation::MenuRay,
+    #[cfg(target_os = "android")]
+    quest_pointer_at: Option<[f32; 2]>,
     rumble_tick: game::rumble::TickFeedback,
     /// A connected pad's dead camera stick / FIRE (`input::log_pads`), shown
     /// on every screen until a pad that resolves replaces it (card PADM).
@@ -1147,6 +1184,7 @@ impl App {
             feed: game::event_feed::EventFeed::default(),
             paused: false,
             pause_menu: game::pause::PauseMenu::default(),
+            hud_editor: None,
             controls: None,
             binding_context: None,
             gamepad_context: None,
@@ -1241,6 +1279,28 @@ impl App {
             vehicle_vis: Default::default(),
             deka_vis: Default::default(),
             gilrs,
+            #[cfg(target_os = "android")]
+            xr: None,
+            #[cfg(target_os = "android")]
+            touch: Default::default(),
+            #[cfg(target_os = "android")]
+            touch_armed: false,
+            #[cfg(target_os = "android")]
+            touch_arms: 0,
+            #[cfg(target_os = "android")]
+            touch_battle_map: Default::default(),
+            #[cfg(target_os = "android")]
+            touch_orders: Default::default(),
+            #[cfg(target_os = "android")]
+            touch_hero: Default::default(),
+            #[cfg(target_os = "android")]
+            android_spawn_logged: false,
+            #[cfg(target_os = "android")]
+            quest_view: Default::default(),
+            #[cfg(target_os = "android")]
+            quest_pointer: Default::default(),
+            #[cfg(target_os = "android")]
+            quest_pointer_at: None,
             pad_warning,
             netplay: None,
             recent_games: None,
@@ -1567,8 +1627,7 @@ impl App {
             Err(e) => {
                 eprintln!("galactic battle setup failed: {e:#}");
                 if let Some(f) = self.front.as_mut() {
-                    f.menus.galactic.status_message =
-                        Some(format!("Battle could not start: {e}"));
+                    f.menus.galactic.status_message = Some(format!("Battle could not start: {e}"));
                 }
                 return;
             }
@@ -1776,6 +1835,8 @@ impl App {
             cues,
             held: None,
         });
+        #[cfg(target_os = "android")]
+        game::android_log(&format!("Loading OpenBF map {key}, mode {}", self.mode));
         self.screen = Screen::Loading;
         self.sync_grab();
         true
@@ -1853,6 +1914,8 @@ impl App {
             match result {
                 Ok(prepared) => l.ready = Some(prepared),
                 Err(e) => {
+                    #[cfg(target_os = "android")]
+                    game::android_log(&format!("Failed to prepare {}: {e:#}", l.map_name));
                     eprintln!("failed to prepare {}: {e:#}", l.map_name);
                     let map = self.loading_label();
                     self.finish_loading();
@@ -1933,6 +1996,8 @@ impl App {
             // The heartbeat keeps going through the upload (`l` lives on).
             l.beat.set_phase(loading::Phase::Upload);
             if let Err(e) = self.start_battle(l.map_name.clone(), prepared) {
+                #[cfg(target_os = "android")]
+                game::android_log(&format!("Failed to start {}: {e:#}", l.map_name));
                 eprintln!("failed to start {}: {e:#}", l.map_name);
                 self.note_load_failure(&map, &format!("{e:#}"));
                 self.loading_failed();
@@ -1965,13 +2030,13 @@ impl App {
             Ok((setup, walk, cube, gpu)) => {
                 if let Some(l) = self.loading.as_mut() {
                     l.beat.set_phase(loading::Phase::Held);
-                    l.held = Some(Held {
+                    l.held = Some(Box::new(Held {
                         setup,
                         walk,
                         cube,
                         gpu,
                         at: std::time::Instant::now(),
-                    });
+                    }));
                 }
             }
             Err(e) => {
@@ -2068,8 +2133,27 @@ impl App {
         renderer: &mut Renderer,
         scene: &game::assets::Scene,
         setup: Option<&BattleSetup>,
-    ) -> Result<(WalkSim, MeshHandle)> {
+    ) -> Result<(Box<WalkSim>, MeshHandle)> {
         self.battle_resources_for(renderer, scene, setup, None, None)
+    }
+
+    fn build_serial_walk(
+        &self,
+        scene: &game::assets::Scene,
+        setup: &BattleSetup,
+        net: Option<(&game::netplay::RoundSetup, u8)>,
+    ) -> Result<Box<WalkSim>> {
+        let walk = match net {
+            Some((round, local)) => super::round_setup::build_round(
+                scene,
+                round,
+                &self.missions_dir,
+                &self.assets_dir,
+                local,
+            )?,
+            None => make_walk(scene, setup)?,
+        };
+        Ok(Box::new(walk))
     }
 
     /// [`App::battle_resources`]; `net`: a LAN round's setup and the local
@@ -2082,23 +2166,13 @@ impl App {
         scene: &game::assets::Scene,
         setup: Option<&BattleSetup>,
         net: Option<(&game::netplay::RoundSetup, u8)>,
-        built: Option<(WalkSim, round_prep::Extras)>,
-    ) -> Result<(WalkSim, MeshHandle)> {
+        built: Option<(Box<WalkSim>, Box<round_prep::Extras>)>,
+    ) -> Result<(Box<WalkSim>, MeshHandle)> {
         let laps = std::time::Instant::now();
         let setup = setup.unwrap_or(&self.setup);
-        let (mut walk, extras) = match (built, net) {
-            (Some((walk, extras)), _) => (walk, Some(extras)),
-            (None, Some((round, local))) => (
-                super::round_setup::build_round(
-                    scene,
-                    round,
-                    &self.missions_dir,
-                    &self.assets_dir,
-                    local,
-                )?,
-                None,
-            ),
-            (None, None) => (make_walk(scene, setup)?, None),
+        let (mut walk, extras) = match built {
+            Some((walk, extras)) => (walk, Some(extras)),
+            None => (self.build_serial_walk(scene, setup, net)?, None),
         };
         let walk_ms = laps.elapsed().as_secs_f64() * 1000.0;
         let lockstep = net.is_some();
@@ -2295,7 +2369,7 @@ impl App {
     }
 
     /// Load the map + build the battle with the shell's settings.
-    fn start_battle(&mut self, name: String, prepared: loading::Prepared) -> Result<()> {
+    fn start_battle(&mut self, name: String, prepared: Box<loading::Prepared>) -> Result<()> {
         let (setup, walk, cube, gpu) = self.install_battle(name, prepared)?;
         self.enter_battle(setup, walk, cube, gpu);
         // The new round's feed names its humans from the first tick.
@@ -2308,14 +2382,14 @@ impl App {
     fn install_battle(
         &mut self,
         name: String,
-        prepared: loading::Prepared,
-    ) -> Result<(BattleSetup, WalkSim, MeshHandle, SceneGpu)> {
+        prepared: Box<loading::Prepared>,
+    ) -> Result<(BattleSetup, Box<WalkSim>, MeshHandle, SceneGpu)> {
         let renderer = self
             .renderer
             .as_mut()
             .ok_or_else(|| anyhow::anyhow!("no renderer"))?;
         let upload_started = std::time::Instant::now();
-        let scene = prepared.scene;
+        let scene = &prepared.scene;
         let _preload = game::assets::prefetch::record(&game::assets::prefetch::load_key(
             &scene.dir, &self.mode,
         ));
@@ -2323,7 +2397,7 @@ impl App {
         // that stops between them points at the GPU (the heartbeat goes on
         // with `phase=gpu-upload`).
         println!("loading: gpu upload begins map={name}");
-        let gpu = super::battle::upload_battle_scene(renderer, &scene, &prepared.load)?;
+        let gpu = super::battle::upload_battle_scene(renderer, scene, &prepared.load)?;
         let upload_ms = upload_started.elapsed().as_secs_f64() * 1000.0;
         println!("loading: gpu upload done map={name} upload_ms={upload_ms:.3}");
         let setup_started = std::time::Instant::now();
@@ -2350,7 +2424,7 @@ impl App {
         let mut renderer = self.renderer.take().expect("loaded renderer");
         let resources = self.battle_resources_for(
             &mut renderer,
-            &scene,
+            scene,
             Some(&setup),
             net_round.as_ref().map(|r| (r, local_slot)),
             built,
@@ -2421,9 +2495,29 @@ impl App {
 
     /// The built battle in play: the profile autosave, the App's
     /// battle state, the first frame next.
-    fn enter_battle(&mut self, setup: BattleSetup, walk: WalkSim, cube: MeshHandle, gpu: SceneGpu) {
+    fn enter_battle(
+        &mut self,
+        setup: BattleSetup,
+        walk: Box<WalkSim>,
+        cube: MeshHandle,
+        gpu: SceneGpu,
+    ) {
         if let Err(e) = self.profile.save() {
             eprintln!("profile autosave failed: {e:#}");
+        }
+        #[cfg(target_os = "android")]
+        {
+            self.android_spawn_logged = false;
+            self.touch_battle_map.sample(
+                false, None, self.touch.button_state(gilrs::Button::North), None,
+            );
+            self.touch_orders = Default::default();
+            if let Some(mission) = &setup.mission {
+                game::android_log(&format!(
+                    "Battle ready: {} {} {} seed={}",
+                    mission.source_game, mission.map, mission.mode, setup.seed,
+                ));
+            }
         }
         let mut walk = walk;
         let lan_seats = self.lan_split_seats(&walk);
@@ -2529,12 +2623,21 @@ impl App {
             && (self.paused && self.netplay.is_none() || ended || self.battle_movie_pending())
     }
 
-    /// The battle's clock is stopped: paused in single player. A LAN round
-    /// never stops (issue #168): its pause menu overlays a running battle.
+    /// The results presentation keeps running while the decided world is held.
+    fn round_end_can_advance(&self) -> bool {
+        #[cfg(target_os = "android")]
+        let xr_controls_unavailable = self.xr.is_some() && !self.touch_armed;
+        #[cfg(not(target_os = "android"))]
+        let xr_controls_unavailable = false;
+        !self.paused && !xr_controls_unavailable
+    }
+
+    /// A single-player battle stops for the pause menu or while the XR system
+    /// owns input. A LAN round never stops (issue #168).
     fn frozen(&self) -> bool {
         self.in_battle()
             && self.netplay.is_none()
-            && (self.paused
+            && (!self.round_end_can_advance()
                 || self.campaign_map.is_some()
                 || self.battle_movie_pending()
                 || self.round_end_held()
@@ -2695,9 +2798,7 @@ impl App {
         let front = self
             .front
             .get_or_insert_with(|| front::FrontShell::new(&assets_dir));
-        front
-            .menus
-            .open_page(ui::shell_ps2::Page::GalacticConquest);
+        front.menus.open_page(ui::shell_ps2::Page::GalacticConquest);
         if let Err(e) = gc.apply_battle_outcome(winner_side, &mut front.menus.galactic, &save_dir) {
             eprintln!("galactic outcome apply failed: {e}");
             front.menus.galactic.status_message = Some(format!("Outcome error: {e}"));
@@ -2708,6 +2809,17 @@ impl App {
     /// (issue #168).
     fn leave_battle(&mut self) {
         self.campaign_map = None;
+        #[cfg(target_os = "android")]
+        {
+            self.touch_battle_map.sample(
+                false,
+                None,
+                self.touch.button_state(gilrs::Button::North),
+                None,
+            );
+            self.touch_orders = Default::default();
+            self.touch_hero.cancel();
+        }
         // Issue #194: each further local player's round goes to their own seat's profile, by the
         // seats as the match had them (snapshotted before the split state ends below).
         let seats = self
@@ -2774,6 +2886,10 @@ impl App {
             n.shutdown();
         }
         self.rumble_effect = None;
+        #[cfg(target_os = "android")]
+        if let Some(xr) = &self.xr {
+            xr.stop_haptics();
+        }
         self.rumble_tick = Default::default();
         // The further players' rumble too: its fire gate is a tick of the round just left.
         self.split_rumble.clear();
@@ -2845,9 +2961,18 @@ impl App {
     fn current_icons(&mut self) -> ui::input_icons::Icons {
         self.icon_device.sync(self.gilrs.as_ref(), &self.active_pad);
         let settings = &self.profile.settings;
+        let set = self.icon_device.set(settings.input_icons);
+        #[cfg(target_os = "android")]
+        let set =
+            if self.xr.is_some() && settings.input_icons == game::input_icons::IconChoice::Auto {
+                // Touch has the same A/B/X/Y layout as the available Xbox art.
+                ui::input_icons::IconSet::XboxOne
+            } else {
+                set
+            };
         game::input_icons::with_keyboard(
             game::input_icons::icons(
-                self.icon_device.set(settings.input_icons),
+                set,
                 self.context_gamepad
                     .as_ref()
                     .unwrap_or(&settings.controller_bindings),
@@ -2856,11 +2981,168 @@ impl App {
         )
     }
 
+    #[cfg(target_os = "android")]
+    fn step_quest_pointer(&mut self, frame: Option<&game::android::openxr::XrFrame>) {
+        use glam::{Quat, Vec3};
+        let hit = frame.and_then(|frame| {
+            let (width, height) = self.renderer.as_ref()?.size();
+            let (panel, extent) = frame.panel()?;
+            let aim = frame.hands()[0][1];
+            if aim.tracked == 0 {
+                return None;
+            }
+            let uv = quest_presentation::panel_hit(
+                (
+                    Vec3::from(panel.position),
+                    Quat::from_array(panel.orientation),
+                    extent,
+                ),
+                (Vec3::from(aim.position), Quat::from_array(aim.orientation)),
+            )?;
+            Some([uv[0] * width as f32, uv[1] * height as f32])
+        });
+        let click = self.quest_pointer.click(
+            hit.is_some(),
+            self.touch.pressed(gilrs::Button::RightTrigger2),
+            frame.map(|frame| frame.tracking_epoch()),
+        );
+        let previous = std::mem::replace(&mut self.quest_pointer_at, hit);
+        if let Some(point) = hit {
+            self.shell_pointer.moved_to(point);
+            if click {
+                self.shell_pointer.click();
+            }
+        } else if previous.is_some() && self.shell_pointer.pos() == previous {
+            // The ray left its last hit. Don't clear another input device's
+            // location on unrelated XR frames (for example a mouse at spawn).
+            self.shell_pointer.clear();
+        }
+        if let Some(overlay) = self.overlay.as_mut() {
+            overlay.set_quest_pointer(hit);
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    fn read_touch(&mut self, sample: game::android::openxr::TouchSample) {
+        let was_focused = self.touch.focused != 0;
+        self.focused = sample.focused != 0;
+        if !self.focused {
+            self.quest_view.release_triggers();
+            self.step_quest_pointer(None);
+            self.touch = Default::default();
+            self.touch_armed = false;
+            self.touch_arms = 0;
+            self.touch_battle_map = Default::default();
+            self.touch_orders = Default::default();
+            self.touch_hero.suspend();
+            if was_focused {
+                if let Some(xr) = &self.xr {
+                    xr.stop_haptics();
+                }
+                self.keys_held = 0;
+                self.keys_tapped = 0;
+                self.prev_menu_buttons = 0;
+                self.kbm.release_keys();
+                self.release_mouse();
+                self.shell_pointer.clear();
+                self.sync_pause_audio();
+                game::android_log("OpenXR input focus lost");
+            }
+            return;
+        }
+        if !was_focused {
+            game::android_log("OpenXR input focus gained");
+        }
+        if !self.touch_armed {
+            self.touch.focused = sample.focused;
+            if sample.button_bits() == 0
+                && sample.axes.iter().all(|axis| axis.abs() < input::DEADZONE)
+            {
+                self.touch = sample;
+                self.touch_armed = true;
+                self.loading_pad_blocked = false;
+                game::android_log("Quest Touch neutral; game input armed");
+            }
+            return;
+        }
+        let fresh = sample.button_bits() & !self.touch.button_bits();
+        self.touch = sample;
+        if !self.in_battle() {
+            self.touch_battle_map.sample(
+                false,
+                None,
+                sample.button_state(gilrs::Button::North),
+                None,
+            );
+        }
+        if sample.button_bits() == 0 {
+            self.loading_pad_blocked = false;
+        }
+        if fresh != 0 && matches!(self.screen, Screen::Loading) {
+            self.loading_press();
+        }
+    }
+
+    #[cfg(target_os = "android")]
+    fn sample_touch_hero(&mut self, now: std::time::Instant) {
+        // A missing XR sample is not a physical release. The normal input
+        // rearm waits for neutral before we can observe the buttons again.
+        if !self.touch_armed {
+            self.touch_hero.suspend();
+            return;
+        }
+        // A LAN offer can still exist while the game is paused.
+        let offer = self
+            .walk
+            .as_ref()
+            .and_then(|(walk, _)| touch_hero::active_offer(walk));
+        let enabled = !self.loading_pad_blocked
+            && !self.autopilot
+            && self.hud_view.is_some()
+            && !self.cheats.hud_hidden
+            && self.can_grab()
+            && !self.frozen()
+            && !self.touch.pressed(gilrs::Button::Start);
+        self.touch_hero.sample_touch(
+            offer,
+            enabled,
+            self.touch,
+            &self.profile.settings.controller_bindings,
+            now,
+        );
+    }
+
     /// Raw menu buttons this frame as edge bits: 1 up, 2 down, 4 left,
     /// 8 right, 16 confirm (Cross), 32 back (Circle), 64 Start, 128 L1,
     /// 256 R1, 512 Square, 1024 / 2048 a value step left / right.
     fn menu_edges(&mut self) -> u32 {
         let mut now = 0u32;
+        #[cfg(target_os = "android")]
+        if self.xr.is_some() && !self.loading_pad_blocked {
+            use gilrs::Button;
+            now |= quest_presentation::menu_buttons(|button| {
+                self.touch.pressed(button) && self.touch_hero.passes(button)
+                    && self.touch_battle_map.passes(button)
+            });
+            if matches!(self.screen, Screen::Shell)
+                && self.touch.pressed(Button::East)
+                && self.touch_hero.passes(Button::East)
+            {
+                now |= game::kbm::MENU_EAST;
+            }
+            let stick = input::stick_arms(
+                self.touch.axes[0],
+                self.touch.axes[1],
+                game::kbm::stick_latch(self.prev_menu_buttons),
+            );
+            now |= stick;
+            if stick & 4 != 0 {
+                now |= game::kbm::MENU_ADJUST_LEFT;
+            }
+            if stick & 8 != 0 {
+                now |= game::kbm::MENU_ADJUST_RIGHT;
+            }
+        }
         // Split: every seated player's own pad (by local index) and the keyboard's player.
         let split_live = self.split_on();
         let (seat_pads, keyboard_player): (Vec<Option<gilrs::GamepadId>>, Option<usize>) =
@@ -3079,12 +3361,42 @@ impl App {
         });
     }
 
+    #[cfg(target_os = "android")]
+    fn touch_mapping(&self) -> &input::Mapping {
+        self.context_gamepad
+            .as_ref()
+            .unwrap_or(&self.profile.settings.controller_bindings)
+    }
+
     /// Sample the active gamepad into a sim PadState (walk mode); `look` is
     /// the right stick's look sensitivity. `learned`: the soldier's stick is
     /// scaled by the pad's learned range (on foot in a ground mode);
     /// otherwise the fixed [`input::STICK_FULL`] keeps vehicle, flyer and
     /// space input as it was.
     fn sample_pad(&mut self, look: f32, learned: bool) -> PadState {
+        #[cfg(target_os = "android")]
+        if self.xr.is_some() {
+            if self.loading_pad_blocked {
+                return PadState::default();
+            }
+            let buttons = self
+                .touch_battle_map
+                .gameplay_buttons(self.touch_mapping(), |button| {
+                    self.touch.pressed(button)
+                        && self.touch_hero.passes(button)
+                        && (button != gilrs::Button::LeftTrigger
+                            || !self.quest_view.support_grip.consumes_press())
+                });
+            let (pad, arms) = input::pad_from_axes(
+                self.touch_orders.axes(self.touch.axes),
+                self.touch_hero.pad_buttons(buttons) | self.touch_orders.buttons(),
+                self.touch_arms,
+                look,
+                [input::STICK_FULL; 2],
+            );
+            self.touch_arms = arms;
+            return pad;
+        }
         let Some(g) = &mut self.gilrs else {
             self.gameplay_stick.select(None);
             self.stick_range.reset();
@@ -3245,6 +3557,28 @@ fn shell_app(
 ) -> Result<(winit::event_loop::EventLoop<()>, App)> {
     let event_loop = winit::event_loop::EventLoop::new()?;
     event_loop.set_control_flow(winit::event_loop::ControlFlow::Poll);
+    Ok((event_loop, new_shell_app(assets_dir, missions_dir)))
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn run_android_shell(
+    android: winit::platform::android::activity::AndroidApp,
+    assets_dir: PathBuf,
+    missions_dir: PathBuf,
+    xr: std::rc::Rc<game::android::openxr::OpenXr>,
+) -> Result<()> {
+    use winit::platform::android::EventLoopBuilderExtAndroid;
+
+    let event_loop = winit::event_loop::EventLoop::builder()
+        .with_android_app(android)
+        .build()?;
+    event_loop.set_control_flow(winit::event_loop::ControlFlow::Poll);
+    let mut app = new_shell_app(assets_dir, missions_dir);
+    app.xr = Some(xr);
+    run_app(event_loop, &mut app)
+}
+
+fn new_shell_app(assets_dir: PathBuf, missions_dir: PathBuf) -> App {
     let profile_store = std::env::var_os("OPENBF_PROFILE")
         .is_none()
         .then(|| game::profile::Store::new(game::profile::data_dir()));
@@ -3299,7 +3633,7 @@ fn shell_app(
     app.frame_profile = frame_profile;
     app.autopilot = autopilot;
     app.quit_at = quit_at;
-    Ok((event_loop, app))
+    app
 }
 
 #[path = "windowed/tests.rs"]

@@ -123,7 +123,11 @@ fn scripted_pad(k: u32) -> core::sim::PadState {
         b |= buttons::SPAWN_ACCEPT;
     }
     // Walk forward; turn in a slow sweep that reverses so the player does not walk off in a line.
-    let turn = if (k / 120).is_multiple_of(2) { 2500 } else { -2500 };
+    let turn = if (k / 120).is_multiple_of(2) {
+        2500
+    } else {
+        -2500
+    };
     core::sim::PadState {
         ly: 20000,
         rx: if k.is_multiple_of(3) { turn } else { 0 },
@@ -421,7 +425,13 @@ fn render(
 ) -> Result<()> {
     render::made::enable(true);
     let t = Instant::now();
-    let mut r = Renderer::new_headless(v.size.0, v.size.1).map_err(|e| anyhow!("{e}"))?;
+    let fixed_stereo = std::env::var("OPENBF_FRAMEAB_STEREO").as_deref() == Ok("1");
+    let mut r = if fixed_stereo {
+        Renderer::new_headless_stereo(v.size.0, v.size.1)
+    } else {
+        Renderer::new_headless(v.size.0, v.size.1)
+    }
+    .map_err(|e| anyhow!("{e}"))?;
     r.cull = !v.no_cull;
     if std::env::var("OPENBF_HARD_SHADOWS").as_deref() == Ok("1") {
         r.set_sun_shadows(true);
@@ -435,6 +445,9 @@ fn render(
     report["adapter"] = json!(format!("{:?}", r.adapter_info()));
     let t = Instant::now();
     let mut gpu = upload_scene(&mut r, scene)?;
+    if fixed_stereo {
+        gpu.set_terrain_lod(false);
+    }
     game::forest::configure(&mut r, scene, setup.mission.as_ref())?;
     let assets = v.map.parent().unwrap_or_else(|| std::path::Path::new("."));
     let vis = game::soldier_vis::SoldierVisuals::for_walk(&mut r, assets, scene, walk);
@@ -505,6 +518,10 @@ fn render(
         view.cam_set = true;
     }
     report["camera"] = json!(view.cam);
+    if fixed_stereo {
+        let states = pricing_states()?.context("fixed stereo requires OPENBF_FRAMEAB")?;
+        return price_stereo(&view, &mut r, &mut gpu, walk, &mut frame, &states, report);
+    }
     if let Some(states) = pricing_states()? {
         return price_states(
             v, &mut r, &mut gpu, walk, &mut frame, &view, &states, report,
@@ -579,6 +596,7 @@ fn render(
     Ok(())
 }
 
+const RIGID_OCCLUSION_REPLAY: &str = "occlusion:replay-rigids";
 /// `--bench-views`: one frame of `n` views as the split window draws it, each player's world
 /// from their own eye through `render_view` into their cell. The bench waits for the GPU after
 /// each view (the window does not) so each view's CPU build, submit and GPU sections are its
@@ -602,7 +620,7 @@ fn split_frame(
         let built = walk.with_local(i, |w| {
             let cam = w.camera();
             frame
-                .build_view(r, gpu, w, &cam, false, (cell[2], cell[3]))
+                .build_view(r, gpu, w, &cam, false, (cell[2], cell[3]), None)
                 .map(|(d, s)| (cam, d, s))
         });
         let (cam, draws, skinned) = built?;
@@ -642,8 +660,12 @@ fn pricing_states() -> Result<Option<Vec<(String, render::FrameAb)>>> {
     let states = list
         .split(',')
         .map(|name| {
-            render::FrameAb::parse(name.trim())
-                .map(|ab| (name.trim().to_string(), ab))
+            let name = name.trim();
+            if name == RIGID_OCCLUSION_REPLAY {
+                return Ok((name.to_string(), render::FrameAb::default()));
+            }
+            render::FrameAb::parse(name)
+                .map(|ab| (name.to_string(), ab))
                 .map_err(|e| anyhow!("OPENBF_FRAMEAB: {e}"))
         })
         .collect::<Result<Vec<_>>>()?;
@@ -666,6 +688,12 @@ fn price_states(
     states: &[(String, render::FrameAb)],
     report: &mut serde_json::Value,
 ) -> Result<()> {
+    anyhow::ensure!(
+        states
+            .iter()
+            .all(|(name, _)| name != RIGID_OCCLUSION_REPLAY),
+        "{RIGID_OCCLUSION_REPLAY} needs the frozen stereo benchmark"
+    );
     anyhow::ensure!(
         r.gpu_timing_on(),
         "OPENBF_FRAMEAB prices GPU time: run with OPENBF_GPU_TIMING=1 on an adapter with timestamps"
@@ -744,7 +772,133 @@ fn price_states(
         rounds.push(round);
     }
     r.frame_ab = render::FrameAb::default();
-    let prices = game::bench::price(&names, &rounds);
+    report_prices(&names, &rounds, report);
+    report["final_hash"] = json!(format!("{:016x}", walk.sim.hash()));
+    render::made::enable(false);
+    Ok(())
+}
+
+/// Draw each state from the very same prepared battle snapshot, including both eyes.
+fn price_stereo(
+    v: &ViewerArgs,
+    r: &mut Renderer,
+    gpu: &mut SceneGpu,
+    walk: &WalkSim,
+    frame: &mut ReplayFrame,
+    states: &[(String, render::FrameAb)],
+    report: &mut serde_json::Value,
+) -> Result<()> {
+    anyhow::ensure!(
+        r.gpu_timing_on() && !v.hud,
+        "fixed stereo needs GPU timing and no HUD"
+    );
+    let center = if v.cam_set {
+        camera_from(v.cam)
+    } else {
+        walk.camera()
+    };
+    let (width, height) = v.size;
+    let eyes = [-0.0328, 0.0328].map(|offset| Camera {
+        position: center.position + center.right() * offset,
+        fov_y: std::f32::consts::FRAC_PI_2,
+        ..center
+    });
+    let eyes = std::array::from_fn(|i| render::StereoView {
+        camera: eyes[i],
+        rect: [i as u32 * width, 0, width, height],
+    });
+    let (draws, skinned) =
+        frame.build_view(r, gpu, walk, &center, v.cam_set, v.size, Some(&eyes))?;
+    report["stereo"] = json!({
+        "eye_size": [width, height],
+        "world_size": r.world_resolution(v.size),
+        "world_scale": r.world_scale(),
+        "camera_position": center.position.to_array(),
+        "yaw_pitch": [center.yaw, center.pitch],
+        "fov_y": eyes[0].camera.fov_y,
+        "ipd": 0.0656,
+    });
+    let replay = states
+        .iter()
+        .any(|(name, _)| name == RIGID_OCCLUSION_REPLAY);
+    let inspect_occlusion = std::env::var("OPENBF_STEREO_OCCLUSION").as_deref() == Ok("1");
+    anyhow::ensure!(
+        !replay && !inspect_occlusion,
+        "Quest's legacy per-draw occlusion experiment is not supported by the shared renderer"
+    );
+    let names: Vec<String> = states.iter().map(|s| s.0.clone()).collect();
+    let mut last_samples = [0; 2];
+    let mut rounds = Vec::with_capacity(v.bench_frames as usize + 1);
+    let mut wall_rounds = Vec::with_capacity(v.bench_frames as usize + 1);
+    for k in 0..=v.bench_frames {
+        let mut round = vec![game::bench::PricedFrame::default(); states.len()];
+        let mut wall_round = vec![0.0; states.len()];
+        for at in 0..states.len() {
+            let index = (at + k as usize) % states.len();
+            r.frame_ab = states[index].1;
+            let wall_start = std::time::Instant::now();
+            let cpu = cpu_ms();
+            let result = r.render_stereo_frame(&center, &eyes, &draws, &skinned, gpu.clear, None);
+            result.map_err(|e| anyhow!("render stereo: {e}"))?;
+            let cpu_ms = cpu.zip(cpu_ms()).map(|(a, b)| b - a);
+            r.wait_idle().map_err(|e| anyhow!("{e}"))?;
+            wall_round[index] = wall_start.elapsed().as_secs_f64() * 1000.0;
+            r.collect_gpu_timing();
+            let samples = r.gpu_eye_samples().context("missing stereo timestamps")?;
+            let mut sections = Vec::new();
+            for (i, (side, sample)) in ["left", "right"].into_iter().zip(samples).enumerate() {
+                anyhow::ensure!(sample.number != last_samples[i], "stale {side} timestamps");
+                last_samples[i] = sample.number;
+                sections.extend(
+                    sample
+                        .sections
+                        .iter()
+                        .map(|(label, ms)| (format!("{side} {label}"), *ms)),
+                );
+            }
+            let stats = r.frame_stats();
+            round[index] = game::bench::PricedFrame {
+                sections,
+                cpu_ms,
+                draw_calls: stats.draw_calls,
+            };
+            if let (Some(path), true) = (&v.capture_frame, k == v.bench_frames) {
+                let (rgba, w, h) = r.capture_rgba()?;
+                let path =
+                    path.with_extension(format!("{}.png", states[index].0.replace(':', "_")));
+                image::save_buffer(path, &rgba, w, h, image::ColorType::Rgba8)?;
+            }
+        }
+        rounds.push(round);
+        wall_rounds.push(wall_round);
+    }
+    r.frame_ab = render::FrameAb::default();
+    report["stereo_rounds"] = json!(rounds
+        .iter()
+        .map(|round| {
+            round
+                .iter()
+                .map(|frame| &frame.sections)
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>());
+    report["stereo_cpu_ms"] = json!(rounds
+        .iter()
+        .map(|round| { round.iter().map(|frame| frame.cpu_ms).collect::<Vec<_>>() })
+        .collect::<Vec<_>>());
+    report["stereo_wall_ms"] = json!(wall_rounds);
+    report_prices(&names, &rounds, report);
+    report["final_hash"] = json!(format!("{:016x}", walk.sim.hash()));
+    render::made::enable(false);
+    Ok(())
+}
+
+fn report_prices(
+    names: &[String],
+    rounds: &[Vec<game::bench::PricedFrame>],
+    report: &mut serde_json::Value,
+) {
+    let prices = game::bench::price(names, rounds);
     game::bench::print_prices(&prices);
     report["prices"] = json!(prices
         .iter()
@@ -754,9 +908,6 @@ fn price_states(
             "draw_calls": p.draw_calls, "sections": p.sections,
         }))
         .collect::<Vec<_>>());
-    report["final_hash"] = json!(format!("{:016x}", walk.sim.hash()));
-    render::made::enable(false);
-    Ok(())
 }
 
 /// The look the bench draws now, whatever set it (a forced tier, the
@@ -1040,7 +1191,7 @@ fn pipelined(
             frame.fx.share_views = true;
             let cam0 = cameras[0];
             let (mut draws, mut skinned) =
-                frame.build_view(r, gpu, walk, &cam0, false, (cells[0][2], cells[0][3]))?;
+                frame.build_view(r, gpu, walk, &cam0, false, (cells[0][2], cells[0][3]), None)?;
             if ui {
                 // View 0's spawn-screen soldiers, in its UI rectangle (as the window's).
                 let page = spawn0.as_ref().and_then(|s| s.page.as_ref());

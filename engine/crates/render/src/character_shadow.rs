@@ -172,6 +172,12 @@ fn build_geometry(
 }
 
 impl VolumeMesh {
+    pub(crate) fn with_indices(&self, indices: &[u32]) -> Self {
+        let mut mesh = Self::new(&self.positions, indices);
+        mesh.skin.clone_from(&self.skin);
+        mesh
+    }
+
     fn from_parts(
         positions: Vec<[f32; 3]>,
         source_vertices: Vec<u32>,

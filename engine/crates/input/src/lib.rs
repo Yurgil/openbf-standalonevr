@@ -863,13 +863,18 @@ pub fn pad_from_gamepad_with_arms(
         }
     }
 
+    pad_from_axes(
+        [pad.value(Axis::LeftStickX), pad.value(Axis::LeftStickY),
+         pad.value(Axis::RightStickX), pad.value(Axis::RightStickY)],
+        b, held, look, full,
+    )
+}
+
+/// Build the sim sample from four controller axes and mapped game actions.
+pub fn pad_from_axes(axes: [f32; 4], mut b: u32, held: u32, look: f32, full: [f32; 2]) -> (PadState, u32) {
     // The left stick also moves the spawn map's post while dead (the sim
     // reads post bits only dead; alive the stick walks).
-    let arms = stick_arms(
-        pad.value(Axis::LeftStickX),
-        pad.value(Axis::LeftStickY),
-        held,
-    );
+    let arms = stick_arms(axes[0], axes[1], held);
     for (arm, bit) in [
         (1, buttons::SPAWN_POST_UP),
         (2, buttons::SPAWN_POST_DOWN),
@@ -883,10 +888,10 @@ pub fn pad_from_gamepad_with_arms(
 
     (
         PadState {
-            lx: PadState::quantize(move_axis(pad.value(Axis::LeftStickX), full[0])),
-            ly: PadState::quantize(move_axis(pad.value(Axis::LeftStickY), full[1])),
-            rx: look_axis(pad.value(Axis::RightStickX), look),
-            ry: look_axis(pad.value(Axis::RightStickY), look),
+            lx: PadState::quantize(move_axis(axes[0], full[0])),
+            ly: PadState::quantize(move_axis(axes[1], full[1])),
+            rx: look_axis(axes[2], look),
+            ry: look_axis(axes[3], look),
             buttons: b,
             ..PadState::default()
         },

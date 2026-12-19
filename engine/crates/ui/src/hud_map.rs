@@ -15,9 +15,8 @@
 //! whole-map square at `PositionSpawn`, no heading turn, the picked post's
 //! `hud_icon_flash` ring; `ui::spawn_draw` draws it through [`Ctx::map_spawn`].
 //!
-//! Not drawn yet (card BMAP2's `resume:`): the Large view, the Lua markers,
-//! the vehicle / turret direction mesh and the Target element's world
-//! markers.
+//! The battle map uses the whole-map square like Spawn, but shows live
+//! units, mode markers and the player position in a centred Large layout.
 //!
 //! `[ours]`: the mask is a 64-texel disc with a one-texel soft rim; the port
 //! draws the disc as a fan with that rim instead of a second texture stage.
@@ -51,6 +50,9 @@ pub const SPAWN_BACKDROP: f32 = 0.65 * FRAME_H;
 pub const POSITION_SPAWN: [f32; 2] = [0.303257, 0.477156];
 const SPAWN_BACKDROP_ALPHA: f32 = 0.5;
 const SPAWN_NORTH_SCALE: f32 = 5.0;
+// re-hud-map §1 and §4: the original Large view's size and backdrop alpha.
+const BATTLE_BACKDROP: f32 = 0.75 * FRAME_H;
+const BATTLE_BACKDROP_ALPHA: f32 = 0.25;
 /// The picked post's ring (§3 [V] D:401694): `hud_icon_flash` at the
 /// post's MapScale × 2, in the Map's +0xc3cc friend blue.
 const RING: &str = "hud_icon_flash";
@@ -78,6 +80,8 @@ pub enum MapView {
     Spawn,
     /// Campaign map with live units and objective markers.
     Large,
+    /// Whole-map battle overlay, centred in the HUD viewport.
+    Battle,
 }
 
 /// One sprite on the map.
@@ -113,7 +117,10 @@ pub struct MapModel {
     pub north: f32,
     /// The camera's eye (x, z) and [`heading`].
     pub eye: [f32; 2],
+    /// The gameplay camera or controlled droid's map heading.
     pub heading: f32,
+    /// Presentation override used only by the Small view (e.g. VR head yaw).
+    pub minimap_heading: Option<f32>,
     /// The view radius in metres ([`view_radius`]).
     pub radius: f32,
     pub posts: Vec<MapIcon>,
@@ -130,6 +137,8 @@ pub struct MapModel {
     /// and Large views draw no post icons or numbers. The Spawn view keeps
     /// them ([`MapModel::spawn_view`]).
     pub posts_hidden: bool,
+    /// Live player or controlled vehicle position for the battle map wedge.
+    pub player: Option<[f32; 2]>,
 }
 
 /// θ of a horizontal forward (x, z): the PS2's atan2(−back.x, back.z)
@@ -173,6 +182,16 @@ pub fn post_color(owner: [u8; 3], capturing: Option<[u8; 3]>, clock: f32) -> [u8
 }
 
 impl MapModel {
+    /// Turn the minimap to a presentation camera without moving the campaign
+    /// direction pointer. Map heading and camera yaw have opposite signs.
+    pub fn set_minimap_camera_yaw(&mut self, yaw: f32) {
+        self.minimap_heading = Some(-yaw);
+    }
+
+    fn small_heading(&self) -> f32 {
+        self.minimap_heading.unwrap_or(self.heading)
+    }
+
     /// This model as the spawn map page shows it: centred on the whole-map
     /// square at its radius (signed: TAN1's mirrors), the ring on `select`.
     pub fn spawn_view(self, select: Option<usize>) -> Self {
@@ -180,10 +199,24 @@ impl MapModel {
             eye: self.centre,
             radius: self.extent,
             heading: 0.0,
+            minimap_heading: None,
             units: Vec::new(),
             view: MapView::Spawn,
             select,
             posts_hidden: false,
+            player: None,
+            ..self
+        }
+    }
+
+    /// Zoom out without changing the live feed (or selecting a spawn post).
+    pub fn battle_view(self, player: [f32; 2]) -> Self {
+        Self {
+            eye: self.centre,
+            radius: self.extent,
+            view: MapView::Battle,
+            select: None,
+            player: Some(player),
             ..self
         }
     }
@@ -202,6 +235,7 @@ impl MapModel {
         match self.view {
             MapView::Small => BACKDROP,
             MapView::Spawn | MapView::Large => SPAWN_BACKDROP,
+            MapView::Battle => BATTLE_BACKDROP,
         }
     }
 
@@ -234,12 +268,14 @@ impl MapModel {
     }
 
     /// The element's group matrix under `base` (its Position and Scale): the
-    /// rotation that puts the camera's forward up on the Small view, the
-    /// mission's north angle on the Spawn view (§2.2 [V][O]).
+    /// rotation that puts the camera's forward up on Small, and the
+    /// mission's north angle on whole-map views (§2.2 [V][O]).
     pub fn group(&self, base: &Mat4) -> Mat4 {
         match self.view {
-            MapView::Small => *base * Mat4::from_rotation_z(-self.heading),
-            MapView::Spawn | MapView::Large => *base * Mat4::from_rotation_z(self.turn),
+            MapView::Small => *base * Mat4::from_rotation_z(-self.small_heading()),
+            MapView::Spawn | MapView::Large | MapView::Battle => {
+                *base * Mat4::from_rotation_z(self.turn)
+            }
         }
     }
 
@@ -268,7 +304,15 @@ pub fn window_point_in(hud: &Hud, world: [f32; 2], clamp: bool, f: &Frame) -> Op
         .find(|r| hud.elems[*r].kind == Kind::Map)?;
     let e = &hud.elems[i];
     let (uv, _) = map.place(world, clamp)?;
+    if map.view == MapView::Battle {
+        let (base, screen) = battle_placement(e.scale, f.size);
+        return Some(at(
+            &screen,
+            map.group(&base).transform_point3(map.local(uv)),
+        ));
+    }
     let (base, s) = match map.view {
+        MapView::Battle => unreachable!(),
         MapView::Small => (e.local(), f.tree_map(e.pos.x / FRAME_W, hud.v_anchor(i))),
         MapView::Spawn | MapView::Large => (spawn_base(e.scale), f.panel().tree(POSITION_SPAWN[0])),
     };
@@ -370,6 +414,16 @@ fn spawn_base(scale: Vec3) -> Mat4 {
     )) * Mat4::from_scale(scale)
 }
 
+fn battle_placement(scale: Vec3, size: [f32; 2]) -> (Mat4, Screen) {
+    (
+        Mat4::from_scale(scale),
+        Screen {
+            origin: size.map(|v| v * 0.5),
+            scale: frame_scale([size[0], size[1].min(size[0])]),
+        },
+    )
+}
+
 impl Ctx<'_> {
     /// The Map element (`i`, `e`) under `parent`.
     pub(crate) fn map(&mut self, i: usize, e: &Elem, parent: &Mat4, s: &Screen, alpha: f32) {
@@ -437,23 +491,54 @@ impl Ctx<'_> {
             ],
             scale: frame_scale(size),
         };
-        self.map_view(i, e, &map, &spawn_base(e.scale), &screen, 1.0);
+        let base = spawn_base(e.scale);
+        self.map_view(i, e, &map, &base, &screen, 1.0);
         if let Some((uv, _)) = map.place(eye, false) {
-            let fov = map.group(&spawn_base(e.scale))
-                * Mat4::from_translation(map.local(uv))
-                * Mat4::from_rotation_z(heading)
-                * Mat4::from_scale(Vec3::splat(FOV_SCALE))
-                * mesh_frame()
-                * Mat4::from_rotation_x(-std::f32::consts::FRAC_PI_2);
-            self.mesh(
-                i,
-                "hud_map_fov",
-                &fov,
-                &screen,
-                color([255.0; 3], 1.0),
-                false,
-            );
+            self.map_player(i, &map, &base, &screen, uv, heading);
         }
+    }
+
+    pub(crate) fn map_battle(&mut self, map: &MapModel, size: [f32; 2]) {
+        let Some(i) = self
+            .hud
+            .roots
+            .iter()
+            .copied()
+            .find(|i| self.hud.elems[*i].kind == Kind::Map)
+        else {
+            return;
+        };
+        let e = &self.hud.elems[i];
+        let (base, screen) = battle_placement(e.scale, size);
+        self.map_view(i, e, map, &base, &screen, 1.0);
+        if let Some((uv, _)) = map.player.and_then(|pos| map.place(pos, true)) {
+            self.map_player(i, map, &base, &screen, uv, map.heading);
+        }
+    }
+
+    fn map_player(
+        &mut self,
+        i: usize,
+        map: &MapModel,
+        base: &Mat4,
+        screen: &Screen,
+        uv: [f32; 2],
+        heading: f32,
+    ) {
+        let fov = map.group(base)
+            * Mat4::from_translation(map.local(uv))
+            * Mat4::from_rotation_z(heading)
+            * Mat4::from_scale(Vec3::splat(FOV_SCALE))
+            * mesh_frame()
+            * Mat4::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+        self.mesh(
+            i,
+            "hud_map_fov",
+            &fov,
+            screen,
+            color([255.0; 3], 1.0),
+            false,
+        );
     }
 
     /// One view of the map under `base` (the view's Position × the
@@ -478,10 +563,10 @@ impl Ctx<'_> {
         // eye undimmed by the mesh's dark part ([M] HOT1 / TAN1 walkabout
         // cp frames), so it goes under the sprites.
         if let (Some(image), true) = (map.image.as_deref(), map.extent != 0.0) {
-            let a = if small {
-                BACKDROP_ALPHA
-            } else {
-                SPAWN_BACKDROP_ALPHA
+            let a = match map.view {
+                MapView::Small => BACKDROP_ALPHA,
+                MapView::Battle => BATTLE_BACKDROP_ALPHA,
+                _ => SPAWN_BACKDROP_ALPHA,
             };
             self.disc(i, map, &group, s, image, alpha * a);
         }
@@ -498,7 +583,12 @@ impl Ctx<'_> {
             self.mesh(i, "hud_map_fov", &fov, s, color([255.0; 3], alpha), false);
         }
         // A fixed post stays upright on screen; a walker's turns.
-        let upright = if small { map.heading } else { -map.turn };
+        let heading = if small {
+            map.small_heading()
+        } else {
+            map.heading
+        };
+        let upright = if small { heading } else { -map.turn };
         for p in map.shown_posts() {
             let Some((uv, _)) = map.place(p.pos, true) else {
                 continue;
@@ -594,7 +684,7 @@ impl Ctx<'_> {
             let Some((uv, _)) = map.place(u.pos, false) else {
                 continue;
             };
-            let turn = u.heading.unwrap_or(map.heading);
+            let turn = u.heading.unwrap_or(heading);
             self.icon_at(i, &group, s, map.local(uv), turn, u, alpha);
         }
     }
@@ -681,6 +771,114 @@ impl Ctx<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn battle_map_draws_one_centred_backdrop_and_live_markers() {
+        use crate::hud_draw::{draw_viewport, HudArt, HudMesh, HudMeshPart, Viewport};
+        use manifest::hud::{HudArg, HudLayout, HudNode};
+
+        let layout = HudLayout {
+            name: "map fixture".into(),
+            nodes: vec![HudNode {
+                name: "Map".into(),
+                args: vec![HudArg::Str("player1map".into())],
+                children: vec![],
+            }],
+        };
+        let mut hud = Hud::new(&layout, &layout);
+        let mut art = HudArt::default();
+        art.meshes.insert(
+            "hud_map_fov".into(),
+            HudMesh {
+                parts: vec![HudMeshPart {
+                    texture: "player_wedge".into(),
+                    positions: vec![[0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+                    uvs: vec![[0.0; 2]; 3],
+                    indices: vec![0, 1, 2],
+                    ..HudMeshPart::default()
+                }],
+            },
+        );
+        let icon = |texture: &str, pos| MapIcon {
+            texture: texture.into(),
+            pos,
+            scale: 1.0,
+            ..MapIcon::default()
+        };
+        let player = [110.0, 60.0];
+        hud.map = Some(
+            MapModel {
+                image: Some("world_map".into()),
+                centre: [10.0, 60.0],
+                extent: -300.0,
+                radius: 30.0,
+                turn: std::f32::consts::PI,
+                posts: vec![icon("post", [30.0, 60.0])],
+                units: vec![icon("unit", [20.0, 60.0])],
+                markers: vec![icon("objective", [40.0, 60.0])],
+                ..MapModel::default()
+            }
+            .battle_view(player),
+        );
+        for (viewport, size) in [
+            (Viewport::Standard, [1280.0, 720.0]),
+            (
+                Viewport::Peripheral {
+                    reticle_tile: Some(64),
+                },
+                [1664.0; 2],
+            ),
+        ] {
+            let frame = draw_viewport(&hud, &art, size, viewport);
+            let textures: Vec<_> = frame.batches.iter().map(|b| b.texture.as_str()).collect();
+            assert_eq!(textures.iter().filter(|&&t| t == "world_map").count(), 1);
+            for texture in ["post", "unit", "objective", "player_wedge"] {
+                assert!(textures.contains(&texture), "{texture}: {textures:?}");
+            }
+            assert!(frame.reticle_batch_start.is_none());
+            let centre = window_point(&hud, [10.0, 60.0], false, size).unwrap();
+            assert_eq!(centre, size.map(|v| v * 0.5));
+            let wedge = frame
+                .batches
+                .iter()
+                .find(|b| b.texture == "player_wedge")
+                .unwrap();
+            let at = frame.verts[frame.indices[wedge.first as usize] as usize].pos;
+            assert_eq!(
+                [at[0], at[1]],
+                window_point(&hud, player, true, size).unwrap()
+            );
+            assert!(
+                at[0] > centre[0],
+                "signed radius and turn must both be applied"
+            );
+        }
+
+        // The separate campaign browser still uses the spawn-map placement
+        // so its objective list can sit to the right of the map.
+        let size = [1280.0, 720.0];
+        let mut small = hud.map.take().unwrap();
+        small.view = MapView::Small;
+        small.eye = player;
+        small.radius = 30.0;
+        hud.map = Some(small);
+        let page = crate::hud_draw::campaign::Model {
+            objectives: vec![],
+            selected: 0,
+            footer: Default::default(),
+        };
+        let frame = crate::hud_draw::campaign::draw(&hud, &art, &page, size);
+        let backdrop = frame
+            .batches
+            .iter()
+            .find(|b| b.texture == "world_map")
+            .unwrap();
+        let centre = frame.verts[frame.indices[backdrop.first as usize] as usize].pos;
+        assert!(centre[0] < size[0] * 0.5);
+        for texture in ["post", "unit", "objective", "player_wedge"] {
+            assert!(frame.batches.iter().any(|b| b.texture == texture));
+        }
+    }
 
     /// `re-hud-map.md` §7: the PS2's own post icons at HOT1 postA spawn
     /// (minimap centre = eye (1.484, −10.097), back (−0.4834, ·, −0.8413)),

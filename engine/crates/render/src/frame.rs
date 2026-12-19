@@ -18,6 +18,9 @@
 //! [`FrameStats`] is what it submitted. The draw-order tests live here.
 
 mod output;
+mod present;
+mod stereo;
+pub use stereo::{GpuEyeSample, StereoOverlay, StereoView};
 mod submit;
 pub use output::{Frame, FrameTarget, ViewFov, ViewProjection};
 
@@ -115,6 +118,13 @@ impl Renderer {
     }
 
     /// The fraction of the window the world draws at.
+    pub fn world_resolution(&self, size: (u32, u32)) -> (u32, u32) {
+        crate::world_scale::scaled(
+            size,
+            self.frame_ab.world_scale.unwrap_or(self.world_scale_now),
+        )
+    }
+
     pub fn world_scale(&self) -> f32 {
         self.world_scale_now
     }
@@ -173,7 +183,11 @@ impl Renderer {
         palette_slot: usize,
     ) {
         pass.set_bind_group(1, self.tex_bg(d.texture), &[]);
-        pass.set_bind_group(2, &self.palette_bg, &[(palette_slot * PALETTE_STRIDE) as u32]);
+        pass.set_bind_group(
+            2,
+            &self.palette_bg,
+            &[(palette_slot * PALETTE_STRIDE) as u32],
+        );
         let inst = i as u32;
         draw_mesh(
             pass,

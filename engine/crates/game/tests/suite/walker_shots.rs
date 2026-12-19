@@ -337,6 +337,7 @@ fn another_shooters_nearby_parallel_impact_cannot_take_the_round() {
             weapon_class: class as u32,
             origin: Vec3::ZERO,
             dir: Vec3::Z,
+            trigger: None,
         },
         Event::Impact {
             pos: Vec3::new(0.2, 0.0, 10.0),
@@ -361,6 +362,7 @@ fn two_identical_shots_cannot_both_take_one_impact() {
             weapon_class: class as u32,
             origin: Vec3::ZERO,
             dir: Vec3::Z,
+            trigger: None,
         });
     }
     w.sim.events.push(Event::Impact {
@@ -398,6 +400,7 @@ fn almost_parallel_or_neighboring_shots_keep_their_own_impact_endpoints() {
                 weapon_class: class as u32,
                 origin: origins[k],
                 dir: directions[k],
+                trigger: None,
             });
         }
         for k in 0..2 {
@@ -434,6 +437,7 @@ fn recorded_identical_shots_keep_their_own_first_flight_endpoints() {
             weapon_class: class as u32,
             origin: Vec3::ZERO,
             dir: Vec3::Z,
+            trigger: None,
         });
         w.sim.shot_flights.push(ShotFlight {
             shot: VisualShot { tick: 0, event },
@@ -552,6 +556,7 @@ fn simultaneous_atte_rounds(difference: f32, first_hits: bool, later_hit: bool) 
             weapon_class: gun as u32,
             origin,
             dir: direction,
+            trigger: None,
         });
     }
     let expected: Vec<_> = (0..2)

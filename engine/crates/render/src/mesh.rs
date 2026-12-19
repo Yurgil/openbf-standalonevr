@@ -186,6 +186,37 @@ pub(crate) fn aabb_of(positions: impl IntoIterator<Item = [f32; 3]>) -> (glam::V
 }
 
 impl GpuMesh {
+    pub(crate) fn with_skinned_indices(
+        &self,
+        device: &wgpu::Device,
+        indices: &[u32],
+    ) -> Result<Self, RenderError> {
+        let vertices = self.vertex_buffer.size() / std::mem::size_of::<SkinnedVertex>() as u64;
+        if indices.is_empty()
+            || !indices.len().is_multiple_of(3)
+            || indices.iter().any(|&i| u64::from(i) >= vertices)
+        {
+            return Err(RenderError::BadMesh("invalid skinned triangle list".into()));
+        }
+        let index_buffer = crate::made::buffer_init(
+            device,
+            &wgpu::util::BufferInitDescriptor {
+                label: Some("skinned mesh alternate ib"),
+                contents: bytemuck::cast_slice(indices),
+                usage: wgpu::BufferUsages::INDEX,
+            },
+        );
+        Ok(Self {
+            vertex_buffer: self.vertex_buffer.clone(),
+            index_buffer,
+            index_count: indices.len() as u32,
+            max_joint: self.max_joint,
+            bounds: self.bounds,
+            shadow: self.shadow.as_ref().map(|mesh| mesh.with_indices(indices)),
+            shadow_source: self.shadow_source,
+        })
+    }
+
     pub fn upload(device: &wgpu::Device, data: &MeshData<'_>) -> Result<Self, RenderError> {
         Self::upload_as(device, data, wgpu::BufferUsages::VERTEX)
     }

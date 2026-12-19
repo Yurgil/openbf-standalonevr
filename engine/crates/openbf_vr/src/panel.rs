@@ -1,6 +1,6 @@
 //! Placement and pointer hit testing for the game's flat frames in OpenXR.
 
-use super::actions::Pose;
+use crate::tracking::{heading, panel_hit, PanelTrigger, Pose};
 use extensions::runtime::MenuCursorFrame;
 use glam::{Quat, Vec2, Vec3};
 use openxr as xr;
@@ -70,27 +70,27 @@ impl Placement {
     }
 
     pub fn hit(self, origin: Vec3, direction: Vec3, pixels: [u32; 2]) -> Option<[f32; 2]> {
-        let inverse = self.orientation.conjugate();
-        let origin = inverse * (origin - self.position);
-        let direction = inverse * direction;
-        if origin.z <= 0.0 || direction.z >= -1e-5 || pixels.contains(&0) {
+        if pixels.contains(&0) {
             return None;
         }
-        let hit = origin - direction * (origin.z / direction.z);
         let extent = self.extent(pixels);
-        let uv = [0.5 + hit.x / extent.width, 0.5 - hit.y / extent.height];
-        uv.iter().all(|v| (0.0..1.0).contains(v)).then_some(uv)
+        panel_hit(
+            self.position,
+            self.orientation,
+            [extent.width, extent.height],
+            origin,
+            direction,
+        )
     }
 }
 
 fn facing(rotation: Quat) -> Quat {
-    Quat::from_rotation_y(super::rig::heading(rotation))
+    Quat::from_rotation_y(heading(rotation))
 }
 
 #[derive(Default)]
 pub(super) struct MenuCursor {
-    armed: bool,
-    down: bool,
+    trigger: PanelTrigger,
     last_hit: Option<i64>,
 }
 
@@ -103,12 +103,7 @@ impl MenuCursor {
         now: i64,
     ) -> MenuCursorFrame {
         let hit = position.is_some();
-        let down = self.armed && hit && trigger;
-        let click = down && !self.down;
-        // A press needs a prior release on the panel. Entering a menu or
-        // moving onto the panel with the trigger held cannot click.
-        self.armed = hit && (!trigger || down);
-        self.down = down;
+        let (down, click) = self.trigger.sample(hit, trigger);
         let [left, right] = sticks.map(|v| {
             if v.is_finite() && v.y.abs() > v.x.abs() {
                 v.y.clamp(-1.0, 1.0)

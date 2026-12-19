@@ -1,21 +1,30 @@
-//! OpenBF VR bundled engine extension.
+//! OpenBF VR shared tracking, graphics backend and bundled desktop extension.
 //!
 //! Provides OpenXR stereo headset rendering, motion-controller spatial aim and
 //! melee/grenade tracking, curved visor HUD compositing, and VR menu cursor
 //! interaction via [`extensions::runtime::EngineExtension`].
 
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", all(test, target_os = "macos")))]
 mod actions;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", all(test, target_os = "macos")))]
 mod gesture;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "android",
+    all(test, target_os = "macos")
+))]
 mod graphics;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(target_os = "android")]
+pub use graphics::{headset, Atlas};
+
+#[cfg(any(windows, target_os = "linux", all(test, target_os = "macos")))]
 mod panel;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", all(test, target_os = "macos")))]
 mod rig;
-#[cfg(any(windows, target_os = "linux"))]
+#[cfg(any(windows, target_os = "linux", all(test, target_os = "macos")))]
 mod session;
+pub mod tracking;
 
 use anyhow::Result;
 use extensions::runtime::{EarlyDisplayContext, EngineExtension};
@@ -33,7 +42,8 @@ impl EngineExtension for VrExtension {
     fn early_init_display(&self) -> Result<Box<dyn EarlyDisplayContext>> {
         #[cfg(any(windows, target_os = "linux"))]
         {
-            Ok(Box::new(session::Runtime::new()?))
+            let loader = std::env::var_os("OPENBF_XR_LOADER");
+            Ok(Box::new(session::Runtime::new(loader)?))
         }
         #[cfg(not(any(windows, target_os = "linux")))]
         {
@@ -45,7 +55,9 @@ impl EngineExtension for VrExtension {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use extensions::{Capability, ExclusiveCapability, ExtensionKind, ExtensionOrigin, OPENBF_VR_ID};
+    use extensions::{
+        Capability, ExclusiveCapability, ExtensionKind, ExtensionOrigin, OPENBF_VR_ID,
+    };
 
     #[test]
     fn vr_extension_declares_expected_manifest_and_exclusive_display_capability() {
@@ -66,14 +78,12 @@ mod tests {
         assert!(m.supported);
     }
 
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     #[test]
     fn invalid_openxr_loader_override_fails_early_init_cleanly() {
-        let _prev = std::env::var_os("OPENBF_XR_LOADER");
-        // Verify load_entry fails cleanly without panicking when pointed at a missing file.
-        // We test the helper directly without mutating process-wide env vars in parallel tests.
-        let missing = std::path::Path::new("nonexistent_openxr_loader_12345.dll");
-        let res = unsafe { openxr::Entry::load_from(missing, &()) };
+        // Exercise the real initialization path without mutating process-wide
+        // environment variables or connecting to an installed headset.
+        let res = session::Runtime::new(Some("nonexistent_openxr_loader_12345.dll".into()));
         assert!(res.is_err());
     }
 }
