@@ -19,7 +19,7 @@ Headset testing used Quest 3 with PC game data from Star Wars: Battlefront (2004
 
 ### Multiplayer on Quest
 
-- **Split-screen.** Expected to work, but untested on Quest. Other local players cannot see the display inside the headset.
+- **Split-screen.** Unavailable in the current Quest build. Flat and Stereo both show only one player's view, even when casting to another screen.
 - **LAN multiplayer.** The engine supports LAN, but this remains untested on Quest. The Android manifest currently lacks the [socket permission](https://developer.android.com/reference/android/Manifest.permission#INTERNET) needed for LAN. Peers need matching data and builds from the same commit. This branch uses protocol v14. The earlier 0.4.14 (19) APK uses v13 and cannot join a v14 session. Tracked infantry and spatial combat input are available in offline play.
 - **Online multiplayer.** Internet multiplayer is currently unavailable in the Quest beta.
 
