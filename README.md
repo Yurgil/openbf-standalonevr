@@ -120,6 +120,7 @@ and [docs/lan.md](docs/lan.md) for LAN games.
   ([how](docs/playing.md#report-a-bug)).
 - [Contributing](CONTRIBUTING.md) and the project [plan](PLAN.md)
 - [Building from source](docs/building.md)
+- [![Support on Boosty](https://img.shields.io/badge/Support_on_Boosty-F15F2C?style=for-the-badge&logo=boosty&logoColor=white)](https://boosty.to/yurgil/donate)
 
 ## Legal
 
