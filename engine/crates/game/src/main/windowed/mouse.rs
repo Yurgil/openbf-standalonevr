@@ -197,6 +197,7 @@ impl App {
             }
             WindowEvent::Focused(focused) => {
                 self.focused = *focused;
+                self.last_shell_ms = None;
                 if !focused {
                     self.kbm.release_keys();
                     self.release_mouse();
@@ -211,6 +212,7 @@ impl App {
                 self.kbm.forget_grab();
                 self.sync_grab();
             }
+            WindowEvent::Occluded(_) => self.last_shell_ms = None,
             WindowEvent::CloseRequested => self.release_mouse(),
             _ => {}
         }
@@ -696,7 +698,9 @@ mod tests {
     /// the art there is the size asked for.
     #[test]
     fn every_display_scale_has_cursor_art() {
-        for scale in [0.5, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 7.99, 8.0, 12.0] {
+        for scale in [
+            0.5, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0, 4.0, 7.99, 8.0, 12.0,
+        ] {
             let px = cursor_px(scale);
             assert!(game::menu_cursor::SIDES.contains(&px), "{scale}: {px}");
             let rgba = render_cursor(px).unwrap();

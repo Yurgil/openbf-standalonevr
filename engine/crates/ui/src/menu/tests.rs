@@ -106,6 +106,40 @@ fn fps_counter_draws_on_one_line() {
     }));
 }
 
+/// The Graphics Quality help names the tier's features this GPU cannot
+/// draw, and says nothing more when it draws them all.
+#[test]
+fn graphics_quality_help_names_what_this_gpu_leaves_out() {
+    let mut menu = MenuModel {
+        page: Some(PausePage::Settings(SettingsPage::Graphics)),
+        graphics_quality: GraphicsQuality {
+            tier: 3,
+            custom: false,
+        },
+        ..Default::default()
+    };
+    let help = row_help(&menu, Row::GraphicsQuality).unwrap();
+    assert!(!help.contains("cannot draw"), "{help}");
+    menu.graphics_left_out = vec!["4x MSAA", "sun shadows"];
+    let help = row_help(&menu, Row::GraphicsQuality).unwrap();
+    assert!(
+        help.ends_with("This GPU cannot draw 4x MSAA, sun shadows: they are off."),
+        "{help}"
+    );
+    menu.graphics_left_out = vec!["FXAA"];
+    let help = row_help(&menu, Row::GraphicsQuality).unwrap();
+    assert!(
+        help.ends_with("This GPU cannot draw FXAA: it is off."),
+        "{help}"
+    );
+    menu.graphics_left_out = vec!["the sun flare"];
+    let help = row_help(&menu, Row::GraphicsQuality).unwrap();
+    assert!(
+        help.ends_with("This GPU cannot draw the sun flare: it is off."),
+        "{help}"
+    );
+}
+
 /// Issue #198: Graphics Quality cycles Low / Medium / High / Ultra in the
 /// shell and the pause menu, by step, confirm and both directions; it reads
 /// Custom when an override differs, and High and Ultra say they are being
@@ -929,35 +963,40 @@ fn render_options_toggle_from_shell_and_pause_options() {
 }
 
 #[test]
-fn quest_stereo_replaces_window_mode_but_keeps_graphics_tiers() {
-    let menu = MenuModel {
-        page: Some(PausePage::Settings(SettingsPage::Graphics)),
-        quest_stereo: Some(true),
-        ..Default::default()
-    };
-    let choices = rows(&menu);
-    assert!(choices.contains(&Row::QuestStereo));
-    assert!(!choices.contains(&Row::WindowMode));
-    assert!(choices.contains(&Row::GraphicsQuality));
-    assert_eq!(press(&menu, Row::QuestStereo), Some(MenuAction::SetQuestStereo(false)));
-    assert!(row_locked(&menu, Row::GraphicsQuality).is_none());
-    assert!(!row_help(&menu, Row::AutoQuality).unwrap().contains("Low Power Resolution"));
-}
-
-#[test]
-fn quest_graphics_pause_opens_the_hud_layout_editor() {
-    let mut model = MenuModel {
-        page: Some(PausePage::Settings(SettingsPage::Graphics)),
-        quest_stereo: Some(true),
-        ..Default::default()
-    };
-    assert!(rows(&model).contains(&Row::HudLayout));
-    assert_eq!(press(&model, Row::HudLayout), Some(MenuAction::OpenPage(PausePage::HudLayout)));
-    model.in_shell = Some("Graphics Options".into());
-    assert!(!rows(&model).contains(&Row::HudLayout));
-    model.in_shell = None;
-    model.quest_stereo = None;
-    assert!(!rows(&model).contains(&Row::HudLayout));
+fn quest_vr_rows_are_together_and_never_duplicated_in_graphics() {
+    let vr = PausePage::Settings(SettingsPage::Vr);
+    for stereo in [false, true] {
+        for shell in [false, true] {
+            let mut m = MenuModel {
+                page: Some(vr),
+                quest_stereo: Some(stereo),
+                quest_weapon_motion: true,
+                in_shell: shell.then(|| SettingsPage::Vr.title().to_owned()),
+                ..Default::default()
+            };
+            let mut expected = vec![Row::PageBack, Row::QuestStereo, Row::QuestWeaponMotion];
+            if !shell {
+                expected.push(Row::HudLayout);
+                assert_eq!(press(&m, Row::HudLayout), Some(MenuAction::OpenPage(PausePage::HudLayout)));
+                let hud = rows(&m).iter().position(|r| *r == Row::HudLayout).unwrap();
+                assert_eq!(PausePage::HudLayout.parent_selection(true), Some((vr, hud)));
+            }
+            if stereo {
+                expected.push(Row::LowPowerResolution);
+                assert_eq!(press(&m, Row::LowPowerResolution), Some(MenuAction::ToggleLowPowerResolution));
+                assert_eq!(row_locked(&m, Row::LowPowerResolution), None);
+            }
+            assert_eq!(rows(&m), expected);
+            assert_eq!(row_text(&m, Row::QuestWeaponMotion), ("Immersive Weapons".into(), Some("On".into())));
+            assert_eq!(row_text(&m, Row::QuestStereo).1.as_deref(), Some(on_off(stereo)));
+            m.page = Some(PausePage::Settings(SettingsPage::Graphics));
+            let graphics = rows(&m);
+            assert!(graphics.contains(&Row::Viewpoint));
+            assert!(!graphics.contains(&Row::WindowMode));
+            assert!(!graphics.contains(&Row::TerrainLod));
+            assert!(expected[1..].iter().all(|row| !graphics.contains(row)));
+        }
+    }
 }
 
 /// Issue #172: Display mode is the Graphics page's first row; Left / Right
@@ -1053,4 +1092,78 @@ fn the_display_row_names_each_oss_fullscreen_keys() {
         assert!(other.contains("F11"), "{other}");
         assert!(!other.contains("Command"), "{other}");
     }
+}
+
+/// Every settings row shows arrows exactly when Left or Right changes it.
+#[test]
+fn settings_rows_show_arrows_exactly_when_they_step() {
+    use SettingsPage::*;
+    for page in [Game, Audio, Graphics, Controls, KeyboardMouse, Gamepad] {
+        let m = MenuModel {
+            page: Some(PausePage::Settings(page)),
+            ..model()
+        };
+        for (i, row) in rows(&m).into_iter().enumerate() {
+            let steps = [false, true].map(|right| !step(&m, i, right).is_empty());
+            assert_eq!(
+                steps[0] || steps[1],
+                is_value_row(row),
+                "{page:?} {row:?}: steps {steps:?}"
+            );
+        }
+        if let Some(i) = rows(&m).iter().position(|r| *r == Row::RumbleOnFire) {
+            for right in [false, true] {
+                assert_eq!(step(&m, i, right), vec![MenuAction::ToggleRumbleOnFire]);
+            }
+        }
+    }
+}
+
+#[test]
+fn quest_vr_options_open_from_options_and_return_to_the_same_row() {
+    let vr = Row::Settings(SettingsPage::Vr);
+    let page = PausePage::Settings(SettingsPage::Vr);
+    let mut m = MenuModel {
+        page: Some(PausePage::Options),
+        ..Default::default()
+    };
+    assert!(!rows(&m).contains(&vr));
+    for stereo in [false, true] {
+        m.quest_stereo = Some(stereo);
+        m.page = Some(PausePage::Settings(SettingsPage::Graphics));
+        assert!(!rows(&m).contains(&vr));
+        m.page = Some(PausePage::Options);
+        let options = rows(&m);
+        assert_eq!(options.iter().filter(|&&r| r == vr).count(), 1);
+        m.cursor = options.iter().position(|&r| r == vr).unwrap();
+        let hit = crate::pause_draw::Target::Row(m.cursor);
+        let anim = crate::pause_draw::Animation::default();
+        assert_eq!(
+            crate::pause_draw::click(&mut m, &anim, hit).1,
+            vec![MenuAction::OpenPage(page)]
+        );
+        let confirm = MenuInput { confirm: true, ..Default::default() };
+        assert_eq!(navigate(&m, confirm).1, vec![MenuAction::OpenPage(page)]);
+        assert_eq!(page.parent_selection(true), Some((PausePage::Options, m.cursor)));
+        m.page = Some(page);
+        m.cursor = 0;
+        assert_eq!(navigate(&m, confirm).1, vec![MenuAction::ClosePage]);
+        let back = MenuInput { back: true, ..Default::default() };
+        assert_eq!(navigate(&m, back).1, vec![MenuAction::ClosePage]);
+        assert_eq!(press(&m, Row::QuestStereo), Some(MenuAction::SetQuestStereo(!stereo)));
+    }
+}
+
+#[test]
+fn solo_quest_weapon_motion_has_an_independent_vr_options_toggle() {
+    let mut model = MenuModel {
+        page: Some(PausePage::Settings(SettingsPage::Vr)),
+        quest_stereo: Some(true),
+        ..Default::default()
+    };
+    let row = Row::QuestWeaponMotion;
+    let index = rows(&model).iter().position(|&r| r == row).unwrap();
+    assert_eq!(step(&model, index, true), vec![MenuAction::SetQuestWeaponMotion(true)]);
+    model.quest_weapon_motion = true;
+    assert_eq!(press(&model, row), Some(MenuAction::SetQuestWeaponMotion(false)));
 }

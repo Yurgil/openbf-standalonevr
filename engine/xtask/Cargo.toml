@@ -8,7 +8,9 @@ publish = false
 # Developer, CI and release tools: cargo xtask <cmd> from engine/.
 # Tool-only dependencies stay here, out of the crates that ship to players.
 [dependencies]
+zstd.workspace = true
 anyhow = { workspace = true }
+extensions = { path = "../crates/extensions" }
 flate2 = { workspace = true }
 # The private export: Python-compatible patterns (lookaround).
 fancy-regex = "0.21"
@@ -17,9 +19,11 @@ lzma-rs = "0.3"
 missiongen = { path = "../crates/missiongen" }
 mungefs = { path = "../crates/mungefs" }
 num-bigint = "0.4"
+png = { workspace = true }
 num-rational = "0.4"
 num-traits = "0.2"
 regex = "1"
+serde = { workspace = true }
 serde_json = { workspace = true }
 sha1 = "0.10"
 sha2 = "0.10"
@@ -29,4 +33,3 @@ tempfile = "3"
 toml_edit = { version = "0.25", default-features = false, features = ["parse"] }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 zip = { version = "0.6", default-features = false, features = ["deflate"] }
-

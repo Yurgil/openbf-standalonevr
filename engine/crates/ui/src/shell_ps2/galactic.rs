@@ -141,7 +141,8 @@ impl Default for GcCustomSetup {
         Self {
             eras: vec!["Clone Wars".into(), "Galactic Civil War".into()],
             era_index: 0,
-            random_layout: false,
+            // The PS2 opens this screen on Random.
+            random_layout: true,
             victory_type: GcVictoryType::TotalConquest,
             turn_limit: custom::TURN_LIMIT.default,
             credit_limit: custom::CREDIT_LIMIT.default,
@@ -251,9 +252,9 @@ pub struct GcSaveSummary {
 pub struct GcExtraInput {
     /// Pad Y / Keyboard P: open Purchase screen.
     pub shop: bool,
-    /// Pad L1 / Keyboard Page Up: the left shoulder tab (the galaxy's Bonus).
+    /// Pad L1 / Keyboard Q or Page Up: the left shoulder tab (the galaxy's Bonus).
     pub prev_fleet: bool,
-    /// Pad R1 / Keyboard Page Down: the right shoulder tab (the galaxy's Units).
+    /// Pad R1 / Keyboard E or Page Down: the right shoulder tab (the galaxy's Units).
     pub next_fleet: bool,
     /// Pad L2 / Keyboard Minus / wheel down: zoom the map out (Zoom 1 to 0,
     /// the planet back to the map; `ifs_freeform_fleet` main.f11).
@@ -293,7 +294,9 @@ pub enum GcUiCommand {
         delta: i8,
     },
     /// Pick up the own fleet at a body on the map, or drop it (`None`).
-    PickFleet { body_id: Option<String> },
+    PickFleet {
+        body_id: Option<String>,
+    },
     MoveFleet {
         to_body: String,
         land_site: Option<String>,
@@ -332,13 +335,20 @@ pub enum GcUiCommand {
     OpenSaves {
         save_mode: bool,
     },
+    /// Save as `save_id` (None: a new name). The save `replace`, if it has
+    /// another name, is removed once the new one is written.
     SaveGame {
         save_id: Option<String>,
+        replace: Option<String>,
     },
     /// The save name keyboard, then a save over `replace` (None: a new one).
-    NameSave { replace: Option<String> },
+    NameSave {
+        replace: Option<String>,
+    },
     /// The save name keyboard, then the save renamed.
-    RenameSave { save_id: String },
+    RenameSave {
+        save_id: String,
+    },
     LoadGame {
         save_id: String,
     },
@@ -693,17 +703,18 @@ impl GcUiState {
     /// one: it has its own button (Triangle / Backspace).
     pub fn body_actions(&self) -> Vec<BodyAction> {
         let mut actions = Vec::new();
+        let fleet_arrives = self.current_body().is_some_and(|b| b.can_move_here);
         if !self.can_act {
             // A watcher browses the body; it does not act.
             return actions;
         }
         if let Some(site) = self.current_site() {
             if !site.dormant && !site.out_of_play {
-                if site.can_attack {
+                // By fleet: from this orbit, or arriving and landing in one move.
+                if site.can_land
+                    || (site.can_attack && (fleet_arrives || site.can_push_from.is_none()))
+                {
                     actions.push(BodyAction::Attack);
-                }
-                if site.can_land {
-                    actions.push(BodyAction::Land);
                 }
                 if let Some(from) = &site.can_push_from {
                     actions.push(BodyAction::Push(from.clone()));
@@ -711,8 +722,14 @@ impl GcUiState {
             }
         }
         if let Some(body) = self.current_body() {
-            if body.can_move_here {
-                actions.push(BodyAction::MoveFleet);
+            // Arriving without a landing. An attack already moves the fleet, so
+            // the two are never offered together.
+            if body.can_move_here && !actions.contains(&BodyAction::Attack) {
+                actions.push(if body.has_enemy_fleet {
+                    BodyAction::AttackFleet
+                } else {
+                    BodyAction::MoveFleet
+                });
             }
             if body.can_build_fleet {
                 actions.push(BodyAction::BuildFleet);
@@ -735,6 +752,13 @@ impl GcUiState {
 
     pub(crate) fn saves_row_count(&self) -> usize {
         self.saves.len() + usize::from(self.saves_mode_save)
+    }
+
+    /// Keep the cursor and the shown window on the save list after it got shorter.
+    pub fn clamp_saves_cursor(&mut self) {
+        let count = self.saves_row_count();
+        self.cursor = self.cursor.min(count.saturating_sub(1));
+        self.list_first = super::campaign_saves::list_first(self.cursor, self.list_first, count);
     }
 
     pub(crate) fn has_free_card_slot(&self) -> bool {
@@ -828,10 +852,16 @@ pub fn step_state(
     let pause = extra.pause
         && matches!(
             gc.screen,
-            GcScreen::GalaxyOverview | GcScreen::TurnSummary | GcScreen::BodyView | GcScreen::GcPause
+            GcScreen::GalaxyOverview
+                | GcScreen::TurnSummary
+                | GcScreen::BodyView
+                | GcScreen::GcPause
         );
     let start = (start && !input.confirm) || pause;
-    let input = MenuInput { back: input.back && !pause, ..input };
+    let input = MenuInput {
+        back: input.back && !pause,
+        ..input
+    };
     if let Some(out) = help::step_help(gc, input, extra) {
         return out;
     }
@@ -986,7 +1016,11 @@ fn step_galaxy_overview(
     if extra.shop {
         gc.return_screen = GcScreen::GalaxyOverview;
         gc.set_screen(GcScreen::Purchase);
-        return (Some(GcUiCommand::OpenPurchase), false, Some(MenuSound::Accept));
+        return (
+            Some(GcUiCommand::OpenPurchase),
+            false,
+            Some(MenuSound::Accept),
+        );
     }
     // L1 / R1: the Bonus and Units tabs (`ifs_freeform_fleet` main.f9 pc
     // 102-131), each only when its screen can open.
@@ -1116,22 +1150,11 @@ fn execute_body_action(
     gc: &mut GcUiState,
     action: BodyAction,
 ) -> (Option<GcUiCommand>, bool, Option<MenuSound>) {
-    let body_id = gc
-        .current_body()
-        .map(|b| b.id.clone())
-        .unwrap_or_default();
-    let site_id = gc
-        .current_site()
-        .map(|s| s.id.clone())
-        .unwrap_or_default();
+    let body_id = gc.current_body().map(|b| b.id.clone()).unwrap_or_default();
+    let site_id = gc.current_site().map(|s| s.id.clone()).unwrap_or_default();
     match action {
         BodyAction::Attack => (
             Some(GcUiCommand::AttackSite { body_id, site_id }),
-            false,
-            Some(MenuSound::Accept),
-        ),
-        BodyAction::Land => (
-            Some(GcUiCommand::LandSite { body_id, site_id }),
             false,
             Some(MenuSound::Accept),
         ),
@@ -1143,10 +1166,10 @@ fn execute_body_action(
             false,
             Some(MenuSound::Accept),
         ),
-        BodyAction::MoveFleet => (
+        BodyAction::MoveFleet | BodyAction::AttackFleet => (
             Some(GcUiCommand::MoveFleet {
                 to_body: body_id,
-                land_site: (!site_id.is_empty()).then_some(site_id),
+                land_site: None,
             }),
             false,
             Some(MenuSound::Accept),
@@ -1230,7 +1253,11 @@ fn step_gc_pause(
                 Some(MenuSound::Accept),
             )
         }
-        _ => (Some(GcUiCommand::QuitToShell), false, Some(MenuSound::Accept)),
+        _ => (
+            Some(GcUiCommand::QuitToShell),
+            false,
+            Some(MenuSound::Accept),
+        ),
     }
 }
 
@@ -1297,22 +1324,24 @@ mod view;
 mod view_menu;
 pub use draw::GcAnimations;
 pub use hit::{gc_scroll, gc_target_at, press_for, GcPointerPress, GcTarget};
+use saves::step_saves;
 pub use saves::{SaveAsk, SaveAskKind};
 pub use scenarios::{scenario_label, stock_scenarios};
-use saves::step_saves;
 pub use shop::{sort_units, UNIT_ORDER};
 use shop::{step_card_pick, step_purchase};
+use summary::{open_summary, step_turn_summary};
+pub use summary::{summary_counts, summary_lines, GcSummaryCounts, GcSummaryTexts};
 pub use view::{body_globe_area, body_globe_area_for, gc_credits, BodyAction};
 pub use view_menu::{open_view_menu, pick_view_menu_row, step_view_menu};
-pub use summary::{summary_counts, summary_lines, GcSummaryCounts, GcSummaryTexts};
-use summary::{open_summary, step_turn_summary};
 
+#[cfg(test)]
+mod actions_tests;
 #[cfg(test)]
 mod bodies_tests;
 #[cfg(test)]
-mod map_accept_tests;
-#[cfg(test)]
 mod help_tests;
+#[cfg(test)]
+mod map_accept_tests;
 #[cfg(test)]
 mod shop_tests;
 #[cfg(test)]

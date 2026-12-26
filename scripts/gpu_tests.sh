@@ -9,6 +9,7 @@
 #   scripts/gpu_tests.sh --game FILTER # ignored game suite GPU tests
 #   scripts/gpu_tests.sh --game --include-ignored FILTER # include ordinary game suite tests
 #   scripts/gpu_tests.sh --game-lib [--include-ignored] [CARGO_ARGS] # serial game lib
+#   scripts/gpu_tests.sh --game-bin [--include-ignored] [CARGO_ARGS] # serial windowed tests
 #   scripts/gpu_tests.sh --presentation-meshes # owned draw-only mesh upload checks
 #   scripts/gpu_tests.sh --battle-launch [FILTER] # owned Hunt / Hero Assault shell launch checks
 #   scripts/gpu_tests.sh --render [CARGO_ARGS] # only the render crate's GPU tests
@@ -18,6 +19,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT/engine"
 export RUST_TEST_THREADS=1
+# Each wgpu instance loads the NVIDIA Vulkan driver again; after 10-16 in one
+# process glibc runs out of static TLS and the loader drops the NVIDIA GPU.
+export GLIBC_TUNABLES="${GLIBC_TUNABLES:+$GLIBC_TUNABLES:}glibc.rtld.optional_static_tls=1048576"
 
 if [ "${1:-}" = "--presentation-meshes" ]; then
     exec cargo test -p game --test presentation_meshes presentation_owned_world_upload -- --ignored --test-threads=1 --nocapture
@@ -46,7 +50,9 @@ if [ "${1:-}" = "--battle-launch" ]; then
   exec cargo test --release -p game --bin game "${1:-windowed::tests::assault::}" -- --ignored --test-threads=1 --nocapture
 fi
 
-if [ "${1:-}" = "--game-lib" ]; then
+if [ "${1:-}" = "--game-lib" ] || [ "${1:-}" = "--game-bin" ]; then
+  target=(--lib)
+  if [ "$1" = "--game-bin" ]; then target=(--bin game); fi
   shift
   test_args=(--test-threads=1)
   if [ "${1:-}" = "--include-ignored" ]; then
@@ -55,11 +61,11 @@ if [ "${1:-}" = "--game-lib" ]; then
   fi
   for arg in "$@"; do
     if [ "$arg" = -- ]; then
-      echo 'gpu_tests: --game-lib accepts Cargo arguments only' >&2
+      echo 'gpu_tests: expected Cargo arguments only' >&2
       exit 2
     fi
   done
-  exec cargo test -p game --lib "$@" -- "${test_args[@]}"
+  exec cargo test -p game "${target[@]}" "$@" -- "${test_args[@]}"
 fi
 
 if [ "${1:-}" = "--hit-feedback" ]; then

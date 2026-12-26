@@ -7,8 +7,9 @@
 //! FXAA ([`crate::Aa::Fxaa`]) also draws the world here, at any scale: the one
 //! full-screen pass that writes the frame upscales and smooths edges together
 //! (`fs_fxaa`), and the HUD draws after it, unsmoothed. With it off the frame
-//! takes the plain path above. The world target lists a non-sRGB view, which
-//! OpenGL cannot, so there FXAA is off (`Renderer::aa`).
+//! takes the plain path above. The world target lists a non-sRGB view where
+//! the adapter takes texture view formats; OpenGL cannot, so there FXAA is
+//! off (Renderer::aa) and the target has no display view.
 //!
 //! The scale comes from the game (`game::dyn_res`). The projection keeps the
 //! window's shape whatever the scale.
@@ -22,7 +23,23 @@ pub(crate) struct WorldTarget {
     pub texture: wgpu::Texture,
     pub view: wgpu::TextureView,
     pub depth: wgpu::TextureView,
+    /// The non-sRGB view of an sRGB target; None without texture view
+    /// formats (OpenGL) and for a format with no sRGB twin (HDR).
+    pub display: Option<wgpu::TextureView>,
     bind_group: wgpu::BindGroup,
+}
+
+impl WorldTarget {
+    /// The view passes drawing display values use: the non-sRGB view, or
+    /// the plain view of a target with no sRGB twin (HDR). None for an
+    /// sRGB target without texture view formats (OpenGL).
+    pub fn display_view(&self) -> Option<wgpu::TextureView> {
+        if self.texture.format().is_srgb() {
+            self.display.clone()
+        } else {
+            Some(self.view.clone())
+        }
+    }
 }
 
 /// The size the world draws at: the window's times `scale`, at least a pixel.
@@ -37,18 +54,20 @@ pub(crate) struct WorldScale {
     pipeline: wgpu::RenderPipeline,
     /// The same pass with FXAA ([`crate::Aa::Fxaa`]).
     fxaa: wgpu::RenderPipeline,
+    /// `fs_sky_back` at 1 and 4 samples, built with the HDR world.
+    sky: [std::sync::OnceLock<wgpu::RenderPipeline>; 2],
+    shader: wgpu::ShaderModule,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     targets: Vec<WorldTarget>,
-    /// Full-resolution Quest panel and eye images, separate from FXAA inputs.
-    presentation: Vec<WorldTarget>,
-    /// The split views' second colour target per size, sharing the first's depth
-    /// ([`WorldScale::bloom_out`]).
-    outs: Vec<WorldTarget>,
+    /// A second colour attachment for passes that read one and write the other.
+    alternates: Vec<WorldTarget>,
+    /// The adapter takes texture view formats.
+    view_formats: bool,
 }
 
 impl WorldScale {
-    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat, view_formats: bool) -> Self {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("world upscale layout"),
             entries: &[
@@ -97,11 +116,13 @@ impl WorldScale {
         Self {
             pipeline,
             fxaa,
+            sky: Default::default(),
+            shader,
             layout,
             sampler,
             targets: Vec::new(),
-            presentation: Vec::new(),
-            outs: Vec::new(),
+            alternates: Vec::new(),
+            view_formats,
         }
     }
 
@@ -112,7 +133,11 @@ impl WorldScale {
         format: wgpu::TextureFormat,
         size: [u32; 2],
     ) -> WorldTarget {
-        if let Some(t) = self.targets.iter().find(|t| t.size == size) {
+        if let Some(t) = self
+            .targets
+            .iter()
+            .find(|t| t.size == size && t.texture.format() == format)
+        {
             return t.clone();
         }
         let target = self.make_target(device, format, size);
@@ -120,38 +145,20 @@ impl WorldScale {
         target
     }
 
-    /// FXAA samples the world texture even at native resolution. Its destination
-    /// must be a different texture, including when both sizes match. The eyes
-    /// submit in order, so they can reuse this image when equally sized.
-    pub fn presentation_target(
-        &mut self,
-        device: &wgpu::Device,
-        format: wgpu::TextureFormat,
-        size: [u32; 2],
-    ) -> WorldTarget {
-        if let Some(t) = self.presentation.iter().find(|t| t.size == size) {
-            return t.clone();
-        }
-        let target = self.make_target(device, format, size);
-        self.presentation.push(target.clone());
-        target
-    }
-
-    /// [ours] A split view's bloom composite target: a second colour target of `world`'s size
-    /// that shares its depth. The composite reads `world` and writes this one, so the frame is
-    /// not copied first (`Renderer::bloom_pass`); the passes after the bloom draw here and the
-    /// upscale reads it.
-    pub fn bloom_out(
-        &mut self,
-        device: &wgpu::Device,
-        format: wgpu::TextureFormat,
-        world: &WorldTarget,
-    ) -> WorldTarget {
-        if let Some(t) = self.outs.iter().find(|t| t.size == world.size) {
+    /// A second colour texture for a cached [`Self::target`], sharing its depth.
+    /// Split bloom writes here. A full-size SDR Quest frame uses it for the
+    /// world before the final blit. These paths are mutually exclusive.
+    pub fn alternate(&mut self, device: &wgpu::Device, world: &WorldTarget) -> WorldTarget {
+        let format = world.texture.format();
+        if let Some(t) = self
+            .alternates
+            .iter()
+            .find(|t| t.size == world.size && t.texture.format() == format)
+        {
             return t.clone();
         }
         let target = self.target_with_depth(device, format, world.size, world.depth.clone());
-        self.outs.push(target.clone());
+        self.alternates.push(target.clone());
         target
     }
 
@@ -172,6 +179,9 @@ impl WorldScale {
         size: [u32; 2],
         depth: wgpu::TextureView,
     ) -> WorldTarget {
+        let display_format = format.remove_srgb_suffix();
+        // The HDR target (Rgba16Float) has no sRGB twin to list.
+        let twin = self.view_formats && format.is_srgb();
         let texture = crate::resources::texture_2d(
             device,
             "world target",
@@ -180,40 +190,112 @@ impl WorldScale {
             wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::COPY_SRC
                 | wgpu::TextureUsages::TEXTURE_BINDING,
-            &[format.remove_srgb_suffix()],
+            twin.then_some(display_format).as_slice(),
         );
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let bind_group = crate::made::bind_group(
-            device,
-            &wgpu::BindGroupDescriptor {
-                label: Some("world upscale"),
-                layout: &self.layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(&self.sampler),
-                    },
-                ],
-            },
-        );
+        let display = twin.then(|| {
+            texture.create_view(&wgpu::TextureViewDescriptor {
+                format: Some(display_format),
+                ..Default::default()
+            })
+        });
+        let bind_group = self.group_for_view(device, &view);
         WorldTarget {
             size,
             texture,
             view,
             depth,
+            display,
             bind_group,
         }
+    }
+
+    /// The world target's group layout (texture, linear sampler): group 0 of
+    /// the upscale and of the tone map.
+    pub fn layout(&self) -> &wgpu::BindGroupLayout {
+        &self.layout
+    }
+
+    fn group_for_view(&self, device: &wgpu::Device, view: &wgpu::TextureView) -> wgpu::BindGroup {
+        crate::made::bind_group(
+            device,
+            &wgpu::BindGroupDescriptor {
+                label: Some("world upscale"),
+                layout: &self.layout,
+                entries: &[
+                    crate::bindings::texture_view(0, view),
+                    crate::bindings::sampler(1, &self.sampler),
+                ],
+            },
+        )
+    }
+
+    /// Group 0 over any texture (tests of the tone map).
+    #[cfg(feature = "test-support")]
+    pub fn group_for(&self, device: &wgpu::Device, texture: &wgpu::Texture) -> wgpu::BindGroup {
+        self.group_for_view(device, &texture.create_view(&Default::default()))
+    }
+
+    /// As [`WorldScale::upscale_into`], through the tone map's `pipeline`
+    /// and inputs (groups 1 on) (`tonemap.rs`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn tonemap_into(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &WorldTarget,
+        frame: &wgpu::TextureView,
+        rect: Option<[u32; 4]>,
+        clear: bool,
+        pipeline: &wgpu::RenderPipeline,
+        inputs: &[&wgpu::BindGroup],
+    ) {
+        let viewport = rect.map(|[x, y, w, h]| [x as f32, y as f32, w as f32, h as f32]);
+        self.draw(
+            encoder, target, frame, viewport, rect, clear, pipeline, inputs,
+        );
+    }
+
+    /// The pass that puts the sky's back layers under an HDR world of
+    /// `samples` samples ([`WorldScale::sky_into`]).
+    pub fn sky_pipeline(&self, device: &wgpu::Device, samples: u32) -> &wgpu::RenderPipeline {
+        self.sky[usize::from(samples > 1)].get_or_init(|| {
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("sky back"),
+                bind_group_layouts: &[&self.layout],
+                push_constant_ranges: &[],
+            });
+            let key = crate::PassKey::single(device, crate::tonemap::HDR_FORMAT);
+            PipelineDesc {
+                label: "sky back",
+                layout: &layout,
+                vs: "vs_upscale",
+                buffers: &[],
+                fs: "fs_sky_back",
+                blend: None,
+                depth_write: false,
+                depth_compare: Some(wgpu::CompareFunction::Always),
+            }
+            .build_key(device, &self.shader, key.with_samples(samples))
+        })
+    }
+
+    /// Draw `sky` over the whole of the HDR world pass, as display values.
+    pub fn sky_into(
+        &self,
+        device: &wgpu::Device,
+        pass: &mut wgpu::RenderPass<'_>,
+        sky: &WorldTarget,
+        samples: u32,
+    ) {
+        pass.set_pipeline(self.sky_pipeline(device, samples));
+        pass.set_bind_group(0, &sky.bind_group, &[]);
+        pass.draw(0..3, 0..1);
     }
 
     /// Forget the targets: the window changed, and the sizes with it.
     pub fn clear(&mut self) {
         self.targets.clear();
-        self.presentation.clear();
-        self.outs.clear();
+        self.alternates.clear();
     }
 
     /// Draw `target` over the whole of `frame` (the tests' blit; a frame draws through
@@ -242,7 +324,7 @@ impl WorldScale {
     ) {
         let viewport = rect.map(|[x, y, w, h]| [x as f32, y as f32, w as f32, h as f32]);
         let pipeline = if fxaa { &self.fxaa } else { &self.pipeline };
-        self.draw(encoder, target, frame, viewport, rect, clear, pipeline);
+        self.draw(encoder, target, frame, viewport, rect, clear, pipeline, &[]);
     }
 
     /// Draw `target` into the `viewport` (x, y, width, height, fractional frame pixels) of a
@@ -254,7 +336,16 @@ impl WorldScale {
         frame: &wgpu::TextureView,
         viewport: Option<[f32; 4]>,
     ) {
-        self.draw(encoder, target, frame, viewport, None, true, &self.pipeline);
+        self.draw(
+            encoder,
+            target,
+            frame,
+            viewport,
+            None,
+            true,
+            &self.pipeline,
+            &[],
+        );
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -267,6 +358,7 @@ impl WorldScale {
         scissor: Option<[u32; 4]>,
         clear: bool,
         pipeline: &wgpu::RenderPipeline,
+        extra: &[&wgpu::BindGroup],
     ) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("world upscale"),
@@ -295,6 +387,9 @@ impl WorldScale {
         }
         pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &target.bind_group, &[]);
+        for (n, g) in extra.iter().enumerate() {
+            pass.set_bind_group(1 + n as u32, *g, &[]);
+        }
         pass.draw(0..3, 0..1);
     }
 }

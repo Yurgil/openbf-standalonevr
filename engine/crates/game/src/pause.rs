@@ -147,19 +147,9 @@ pub fn apply_menu_action(
             }
         }
         MenuAction::ClosePage => {
-            if let Some((page, row)) = menu.page.parent() {
-                // Issue #194: looked up with the split rows on, so Back from the Splitscreen
-                // page lands on its own Options row (it is last: no other row moves).
-                let model = ui::menu::MenuModel {
-                    page: Some(page),
-                    split: Some(Default::default()),
-                    ..Default::default()
-                };
+            if let Some((page, cursor)) = menu.page.parent_selection(cfg!(target_os = "android")) {
                 menu.page = page;
-                menu.cursor = ui::menu::rows(&model)
-                    .iter()
-                    .position(|r| *r == row)
-                    .unwrap_or(0);
+                menu.cursor = cursor;
             }
         }
         MenuAction::RequestRespawn => {
@@ -241,6 +231,8 @@ pub fn apply_menu_action(
         | MenuAction::SetAutoQuality(_)
         | MenuAction::SetWindowMode(_)
         | MenuAction::SetQuestStereo(_)
+        | MenuAction::SetQuestWeaponMotion(_)
+        | MenuAction::ToggleLowPowerResolution
         | MenuAction::CycleInputIcons(_)
         | MenuAction::ToggleViewpoint
         | MenuAction::SetSplitTwoPlayer(_)

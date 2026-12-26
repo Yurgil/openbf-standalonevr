@@ -445,6 +445,10 @@ impl MapStatic {
     /// [`MapStatic::model`] turned to `look`, a headset's yaw, in place of
     /// the camera's or the flown droid's.
     pub fn model_looking(&self, walk: &WalkSim, look: Option<f32>) -> MapModel {
+        self.build_model(walk, look, false)
+    }
+
+    fn build_model(&self, walk: &WalkSim, look: Option<f32>, boarding: bool) -> MapModel {
         let sim = &walk.sim;
         let me = &sim.units[walk.player.index as usize];
         // `[ours]` (maintainer, 2026-10-28) Flying a droid, the map is
@@ -532,7 +536,11 @@ impl MapStatic {
         // A command walker's registered post replaces its ordinary vehicle
         // marker (BF2 FUN_003a6a48, re-command-walker-post §5): always
         // visible, clamped to the rim, including an enemy or our own mount.
-        posts.extend(self.command_posts(walk).into_iter().map(|(_, icon)| icon));
+        posts.extend(
+            self.command_posts(walk, boarding)
+                .into_iter()
+                .map(|(_, icon)| icon),
+        );
         let mut units = Vec::new();
         for (si, station) in sim.stations.iter().enumerate() {
             if station.destroyed || !station.health.alive() {
@@ -745,11 +753,21 @@ impl MapStatic {
 
     /// Live command walkers are posts on every map view. Keep their IDs
     /// beside their icons so the spawn ring uses the same ordering.
-    fn command_posts(&self, walk: &WalkSim) -> Vec<(core::unit::SpawnPost, MapIcon)> {
+    fn command_posts(
+        &self,
+        walk: &WalkSim,
+        boarding: bool,
+    ) -> Vec<(core::unit::SpawnPost, MapIcon)> {
         let sim = &walk.sim;
         let own = sim.units[walk.player.index as usize].team;
         sim.command_walkers(0)
             .chain(sim.command_walkers(1))
+            .chain(
+                (boarding && sim.space_round())
+                    .then(|| sim.boarding_transports(own))
+                    .into_iter()
+                    .flatten(),
+            )
             .filter_map(|(h, v)| {
                 let icon = self.vehicles.get(v.class as usize)?;
                 let f = v.rot * Vec3::Z;
@@ -775,7 +793,7 @@ impl MapStatic {
     /// Spawn view of the same registered posts, with a ring on the sim's
     /// selected friendly post (re-command-walker-post §5).
     pub fn spawn_model(&self, walk: &WalkSim, slot: usize) -> MapModel {
-        let map = self.model(walk);
+        let map = self.build_model(walk, None, true);
         let vis_cp = |cp: &core::cp::CommandPost| !cp.killed && cp.visible;
         let select = match walk.sim.spawn_post_selected(slot) {
             Some(core::unit::SpawnPost::Post(i)) => {
@@ -788,7 +806,7 @@ impl MapStatic {
             }
             Some(post @ core::unit::SpawnPost::Walker(_)) => {
                 let vis_count = walk.sim.cps.iter().filter(|cp| vis_cp(cp)).count();
-                self.command_posts(walk)
+                self.command_posts(walk, true)
                     .iter()
                     .position(|(p, _)| *p == post)
                     .map(|i| vis_count + i)

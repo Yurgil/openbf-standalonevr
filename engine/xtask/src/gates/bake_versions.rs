@@ -23,11 +23,12 @@
 //! the modules their entry modules reach; extract-iso on the shared set plus
 //! bake/src/xbox.rs. Test-only files and versions.rs itself are left out.
 
-use super::json::{str_text, J};
+use crate::json::{self, Style};
+use crate::util::sha256_hex as sha;
 use crate::util::{repo_root, usage};
 use anyhow::{bail, Context, Result};
 use regex::Regex;
-use sha2::{Digest, Sha256};
+use serde::Serialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -48,7 +49,9 @@ const SHARED: [&str; 9] = [
     "engine/Cargo.toml",
     "scripts/rebake.sh",
 ];
-const VISUAL: [&str; 8] = ["tat1", "tat2", "maps", "common", "side", "dlc", "classes", "catalog"];
+const VISUAL: [&str; 8] = [
+    "tat1", "tat2", "maps", "common", "side", "dlc", "classes", "catalog",
+];
 /// The modules each small group's subcommands call, from which its closure is found.
 const ENTRY: [(&str, &[&str]); 5] = [
     ("sounds", &["sounds", "sound_names"]),
@@ -61,19 +64,14 @@ const ENTRY: [(&str, &[&str]); 5] = [
 const EXTRA: [(&str, &[&str]); 3] = [
     (
         "dlc",
-        &["engine/xtask/src/rebake/dlc.rs", "engine/crates/launcher/src/pipeline/scan.rs"],
+        &[
+            "engine/xtask/src/rebake/dlc.rs",
+            "engine/crates/launcher/src/pipeline/scan.rs",
+        ],
     ),
     ("extract-iso", &["engine/crates/bake/src/xbox.rs"]),
     ("common", &["engine/crates/missiongen/src/shell_credits.rs"]),
 ];
-
-fn hex(d: impl AsRef<[u8]>) -> String {
-    d.as_ref().iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn sha(data: &[u8]) -> String {
-    hex(Sha256::digest(data))
-}
 
 fn test_only(relative: &str) -> bool {
     let parts: Vec<&str> = relative.split('/').collect();
@@ -83,10 +81,6 @@ fn test_only(relative: &str) -> bool {
         .any(|p| matches!(*p, "tests" | "examples" | "target"))
         || name == "tests.rs"
         || name.ends_with("_tests.rs")
-}
-
-fn py_strip_empty(s: &str) -> bool {
-    s.chars().all(crate::util::py_space)
 }
 
 /// Drop a `#[cfg(test)] mod name { ... }` that ends the file: editing a test
@@ -114,7 +108,7 @@ pub fn strip_trailing_tests(text: &str) -> &str {
         }
     }
     match end {
-        Some(e) if py_strip_empty(&text[e..]) => &text[..m.start()],
+        Some(e) if text[e..].trim().is_empty() => &text[..m.start()],
         _ => text,
     }
 }
@@ -122,7 +116,9 @@ pub fn strip_trailing_tests(text: &str) -> &str {
 /// os.walk order: each folder's files sorted, then its subfolders sorted
 /// (a symlinked folder is listed but not entered).
 fn walk(dir: &Path, rows: &mut Vec<PathBuf>) {
-    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
     let mut files = Vec::new();
     let mut dirs = Vec::new();
     for e in rd.flatten() {
@@ -166,7 +162,9 @@ pub fn files_under(root: &Path, path: &str) -> Vec<PathBuf> {
     }
     let mut all = Vec::new();
     walk(&full, &mut all);
-    all.into_iter().filter(|p| !test_only(&rel_posix(&full, p))).collect()
+    all.into_iter()
+        .filter(|p| !test_only(&rel_posix(&full, p)))
+        .collect()
 }
 
 fn file_digest(root: &Path, path: &Path) -> Result<(String, String)> {
@@ -206,14 +204,28 @@ pub fn lock_closure(root: &Path) -> Result<String> {
     let str_rx = Regex::new(r#""([^"]+)""#).unwrap();
     let mut packages: BTreeMap<String, Vec<(String, String, Vec<String>)>> = BTreeMap::new();
     for block in text.split("[[package]]").skip(1) {
-        let name = name_rx.captures(block).context("a package without a name")?[1].to_string();
-        let version = ver_rx.captures(block).context("a package without a version")?[1].to_string();
+        let name = name_rx
+            .captures(block)
+            .context("a package without a name")?[1]
+            .to_string();
+        let version = ver_rx
+            .captures(block)
+            .context("a package without a version")?[1]
+            .to_string();
         let listed = deps_rx
             .captures(block)
-            .map(|d| str_rx.captures_iter(&d[1]).map(|c| c[1].to_string()).collect())
+            .map(|d| {
+                str_rx
+                    .captures_iter(&d[1])
+                    .map(|c| c[1].to_string())
+                    .collect()
+            })
             .unwrap_or_default();
-        let stripped = block.trim_matches(crate::util::py_space).to_string();
-        packages.entry(name).or_default().push((version, stripped, listed));
+        let stripped = block.trim().to_string();
+        packages
+            .entry(name)
+            .or_default()
+            .push((version, stripped, listed));
     }
     let mut seen = BTreeSet::new();
     let mut stack = vec!["bake".to_string()];
@@ -221,7 +233,9 @@ pub fn lock_closure(root: &Path) -> Result<String> {
     while let Some(spec) = stack.pop() {
         let mut it = spec.splitn(2, ' ');
         let name = it.next().unwrap_or("").to_string();
-        let ver = it.next().map(|v| v.split(' ').next().unwrap_or("").to_string());
+        let ver = it
+            .next()
+            .map(|v| v.split(' ').next().unwrap_or("").to_string());
         for (version, block, listed) in packages.get(&name).map(Vec::as_slice).unwrap_or(&[]) {
             if ver.as_ref().is_some_and(|v| !v.is_empty() && v != version) {
                 continue;
@@ -269,7 +283,9 @@ fn module_files(root: &Path, module: &str) -> Vec<PathBuf> {
     if src.join(module).is_dir() {
         rows.extend(files_under(root, &format!("{BAKE_SRC}/{module}")));
     }
-    rows.into_iter().filter(|p| !test_only(&rel_posix(&src, p))).collect()
+    rows.into_iter()
+        .filter(|p| !test_only(&rel_posix(&src, p)))
+        .collect()
 }
 
 /// {module: the top-level bake modules it names} from crate::/super:: paths.
@@ -285,7 +301,10 @@ fn module_refs(root: &Path) -> BTreeMap<String, BTreeSet<String>> {
         for p in module_files(root, module) {
             text += &String::from_utf8_lossy(&std::fs::read(&p).unwrap_or_default());
         }
-        let mut names: BTreeSet<String> = crate_rx.captures_iter(&text).map(|c| c[1].to_string()).collect();
+        let mut names: BTreeSet<String> = crate_rx
+            .captures_iter(&text)
+            .map(|c| c[1].to_string())
+            .collect();
         names.extend(super_rx.captures_iter(&text).map(|c| c[1].to_string()));
         for g in group_rx.captures_iter(&text) {
             names.extend(word_rx.captures_iter(&g[1]).map(|c| c[1].to_string()));
@@ -341,7 +360,11 @@ pub fn closures(root: &Path) -> Result<BTreeMap<String, String>> {
         .collect();
     let refs = module_refs(&root);
     let mut out = BTreeMap::new();
-    let groups: Vec<&str> = VISUAL.iter().copied().chain(ENTRY.iter().map(|(g, _)| *g)).collect();
+    let groups: Vec<&str> = VISUAL
+        .iter()
+        .copied()
+        .chain(ENTRY.iter().map(|(g, _)| *g))
+        .collect();
     for group in groups {
         let mut files = shared.clone();
         if VISUAL.contains(&group) {
@@ -371,21 +394,8 @@ pub fn closures(root: &Path) -> Result<BTreeMap<String, String>> {
         for p in files.iter().filter(|p| !same_file(p, &versions)) {
             rows.insert(file_digest(&root, p)?);
         }
-        // json.dumps([rows, lock]) as Python writes it.
-        let mut text = String::from("[[");
-        for (i, (path, digest)) in rows.iter().enumerate() {
-            if i > 0 {
-                text.push_str(", ");
-            }
-            text.push('[');
-            str_text(&mut text, path);
-            text.push_str(", ");
-            str_text(&mut text, digest);
-            text.push(']');
-        }
-        text.push_str("], ");
-        str_text(&mut text, &lock);
-        text.push(']');
+        // json.dumps([rows, lock]): the text these digests were first taken of.
+        let text = crate::json::to_string(&(&rows, &lock), crate::json::Style::line())?;
         out.insert(group.to_string(), sha(text.as_bytes()));
     }
     Ok(out)
@@ -427,11 +437,17 @@ fn write_versions(root: &Path, versions: &BTreeMap<String, i64>) -> Result<()> {
     let path = root.join(VERSIONS);
     let mut text = std::fs::read_to_string(&path)?;
     for (name, number) in versions {
-        let rx = Regex::new(&format!(r#"(\(\s*"{}"\s*,\s*)\d+(\s*\))"#, regex::escape(name))).unwrap();
+        let rx = Regex::new(&format!(
+            r#"(\(\s*"{}"\s*,\s*)\d+(\s*\))"#,
+            regex::escape(name)
+        ))
+        .unwrap();
         if !rx.is_match(&text) {
             bail!("{VERSIONS} has no entry for {name}");
         }
-        text = rx.replacen(&text, 1, format!("${{1}}{number}${{2}}")).into_owned();
+        text = rx
+            .replacen(&text, 1, format!("${{1}}{number}${{2}}"))
+            .into_owned();
     }
     std::fs::write(&path, text)?;
     Ok(())
@@ -440,7 +456,9 @@ fn write_versions(root: &Path, versions: &BTreeMap<String, i64>) -> Result<()> {
 pub fn rebake_groups(root: &Path) -> Result<Vec<String>> {
     let text = std::fs::read_to_string(root.join("scripts/rebake.sh"))?;
     let rx = Regex::new(r#"(?m)^REBAKE_GROUPS="([^"]*)""#).unwrap();
-    let c = rx.captures(&text).context("scripts/rebake.sh has no REBAKE_GROUPS line")?;
+    let c = rx
+        .captures(&text)
+        .context("scripts/rebake.sh has no REBAKE_GROUPS line")?;
     Ok(super::policy::split_ws(&c[1]))
 }
 
@@ -477,35 +495,59 @@ pub fn read_lock(root: &Path) -> BTreeMap<String, LockEntry> {
         .collect()
 }
 
+#[derive(Serialize)]
+struct LockEntryOut<'a> {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    closure: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<i64>,
+}
+
+#[derive(Serialize)]
+struct LockDoc<'a> {
+    groups: BTreeMap<&'a str, LockEntryOut<'a>>,
+    schema: i64,
+}
+
 fn write_lock(root: &Path, groups: &BTreeMap<String, LockEntry>) -> Result<()> {
-    let g = J::Obj(
-        groups
-            .iter()
-            .map(|(k, e)| {
-                let mut o = Vec::new();
-                if let Some(c) = &e.closure {
-                    o.push(("closure".to_string(), J::s(c)));
-                }
-                if let Some(v) = e.version {
-                    o.push(("version".to_string(), J::Int(v)));
-                }
-                (k.clone(), J::Obj(o))
-            })
-            .collect(),
-    );
-    let doc = J::Obj(vec![("schema".into(), J::Int(SCHEMA)), ("groups".into(), g)]);
-    std::fs::write(root.join(LOCK), doc.dumps(Some(1), true) + "\n")?;
+    let g = groups
+        .iter()
+        .map(|(k, e)| {
+            (
+                k.as_str(),
+                LockEntryOut {
+                    closure: e.closure.as_deref(),
+                    version: e.version,
+                },
+            )
+        })
+        .collect();
+    let doc = LockDoc {
+        groups: g,
+        schema: SCHEMA,
+    };
+    let text = json::to_string(&doc, Style::indent(1).sorted())?;
+    std::fs::write(root.join(LOCK), text + "\n")?;
     Ok(())
 }
 
 /// The groups a card's `declares: rebake=` names (maps implies tat1, tat2).
-pub fn declared_rebake(root: &Path, card: Option<&str>, declares: Option<&str>) -> Result<Vec<String>> {
+pub fn declared_rebake(
+    root: &Path,
+    card: Option<&str>,
+    declares: Option<&str>,
+) -> Result<Vec<String>> {
     let decl = match card {
         Some(c) => {
-            let p = root.join("engine/artifacts/loop/cards/private").join(format!("{c}.md"));
-            let text = std::fs::read_to_string(&p).with_context(|| format!("reading {}", p.display()))?;
+            let p = root
+                .join("engine/artifacts/loop/cards/private")
+                .join(format!("{c}.md"));
+            let text =
+                std::fs::read_to_string(&p).with_context(|| format!("reading {}", p.display()))?;
             let rx = Regex::new(r"(?m)^declares:\s*(.*)$").unwrap();
-            rx.captures(&text).map(|c| c[1].to_string()).unwrap_or_default()
+            rx.captures(&text)
+                .map(|c| c[1].to_string())
+                .unwrap_or_default()
         }
         None => declares.unwrap_or("").to_string(),
     };
@@ -513,12 +555,16 @@ pub fn declared_rebake(root: &Path, card: Option<&str>, declares: Option<&str>) 
 }
 
 fn sorted_list(items: &BTreeSet<String>) -> String {
-    let inner: Vec<String> = items.iter().map(|s| crate::util::py_repr(s)).collect();
+    let inner: Vec<String> = items.iter().map(|s| crate::util::quote_repr(s)).collect();
     format!("[{}]", inner.join(", "))
 }
 
 /// Everything that stops a landing, as sentences; empty passes.
-pub fn problems(root: &Path, base: Option<&str>, declared: Option<&[String]>) -> Result<Vec<String>> {
+pub fn problems(
+    root: &Path,
+    base: Option<&str>,
+    declared: Option<&[String]>,
+) -> Result<Vec<String>> {
     let mut found = Vec::new();
     let versions = read_versions(root)?;
     let mut want: BTreeSet<String> = rebake_groups(root)?.into_iter().collect();
@@ -542,7 +588,10 @@ pub fn problems(root: &Path, base: Option<&str>, declared: Option<&[String]>) ->
         .collect();
     let unrecorded: Vec<String> = want
         .iter()
-        .filter(|g| !drifted.contains(g) && lock.get(*g).and_then(|e| e.version) != versions.get(*g).copied())
+        .filter(|g| {
+            !drifted.contains(g)
+                && lock.get(*g).and_then(|e| e.version) != versions.get(*g).copied()
+        })
         .cloned()
         .collect();
     if !drifted.is_empty() {
@@ -586,9 +635,17 @@ pub fn problems(root: &Path, base: Option<&str>, declared: Option<&[String]>) ->
 }
 
 /// Record groups (bumping them first with bump); returns {group: version}.
-pub fn refresh(root: &Path, groups: &[String], bump: bool, base: Option<&str>) -> Result<Vec<(String, i64)>> {
+pub fn refresh(
+    root: &Path,
+    groups: &[String],
+    bump: bool,
+    base: Option<&str>,
+) -> Result<Vec<(String, i64)>> {
     let mut versions = read_versions(root)?;
-    let unknown: BTreeSet<&String> = groups.iter().filter(|g| !versions.contains_key(*g)).collect();
+    let unknown: BTreeSet<&String> = groups
+        .iter()
+        .filter(|g| !versions.contains_key(*g))
+        .collect();
     if !unknown.is_empty() {
         bail!(
             "unknown group(s) {} (groups: {})",
@@ -641,11 +698,18 @@ bake-versions neutral GROUP... | all              record groups' changed code wi
 pub fn run(mut args: Vec<String>) -> Result<i32> {
     if args.is_empty() || matches!(args[0].as_str(), "-h" | "--help") {
         println!("{HELP}");
-        return if args.is_empty() { usage("bake-versions needs a command") } else { Ok(0) };
+        return if args.is_empty() {
+            usage("bake-versions needs a command")
+        } else {
+            Ok(0)
+        };
     }
     let cmd = args.remove(0);
     let mut a = crate::util::Args::new(args);
-    let root = a.value("--root")?.map(PathBuf::from).unwrap_or_else(repo_root);
+    let root = a
+        .value("--root")?
+        .map(PathBuf::from)
+        .unwrap_or_else(repo_root);
     let result = (|| -> Result<Result<i32>> {
         match cmd.as_str() {
             "check" | "bump" => {
@@ -653,7 +717,9 @@ pub fn run(mut args: Vec<String>) -> Result<i32> {
                 let card = a.value("--card")?;
                 let declares = a.value("--declares")?;
                 if card.is_some() && declares.is_some() {
-                    return Ok(usage("argument --declares: not allowed with argument --card"));
+                    return Ok(usage(
+                        "argument --declares: not allowed with argument --card",
+                    ));
                 }
                 let mut groups: Vec<String> = Vec::new();
                 let rest = a.rest()?;
@@ -662,7 +728,11 @@ pub fn run(mut args: Vec<String>) -> Result<i32> {
                         return Ok(usage(format!("unrecognized arguments: {}", rest.join(" "))));
                     }
                     let declared = if card.is_some() || declares.is_some() {
-                        Some(declared_rebake(&root, card.as_deref(), declares.as_deref())?)
+                        Some(declared_rebake(
+                            &root,
+                            card.as_deref(),
+                            declares.as_deref(),
+                        )?)
                     } else {
                         None
                     };
@@ -686,7 +756,9 @@ pub fn run(mut args: Vec<String>) -> Result<i32> {
                     }
                 }
                 if groups.is_empty() {
-                    return Ok(usage("bump needs groups or a card whose declares name rebake="));
+                    return Ok(usage(
+                        "bump needs groups or a card whose declares name rebake=",
+                    ));
                 }
                 let base = base.or_else(|| has_card.then(|| "main".to_string()));
                 let done = refresh(&root, &groups, true, base.as_deref())?;
@@ -711,7 +783,9 @@ pub fn run(mut args: Vec<String>) -> Result<i32> {
                 print_done(&done);
                 Ok(Ok(0))
             }
-            _ => Ok(usage(format!("unknown bake-versions command {cmd}\n{HELP}"))),
+            _ => Ok(usage(format!(
+                "unknown bake-versions command {cmd}\n{HELP}"
+            ))),
         }
     })();
     match result {

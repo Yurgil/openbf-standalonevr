@@ -88,6 +88,10 @@ fn fs_terrain_light(in: VsTlOut) -> @location(0) vec4<f32> {
         // MODULATE: T·c (the vertex byte's 1.0 = 0x80); As = At·0x20/0x80.
         add += t.rgb * c * (t.a * 0.25);
     }
+    if HDR {
+        // The target stores display values: the add is the pass's own.
+        return vec4<f32>(add, 0.0);
+    }
     let dst = textureLoad(t_dest, vec2<i32>(in.clip_pos.xy), 0).rgb;
     let g = min(linear_to_srgb(dst) + add, vec3<f32>(1.0));
     return vec4<f32>(srgb_to_linear(g) - dst, 0.0);

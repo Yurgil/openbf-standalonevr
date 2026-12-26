@@ -189,6 +189,7 @@ pub enum RowId {
     GameOptions,
     AudioOptions,
     GraphicsOptions,
+    VrOptions,
     Controls,
     /// `[ours]` issue #194: the Splitscreen mode list's options row.
     SplitscreenOptions,
@@ -249,6 +250,7 @@ impl RowId {
             RowId::GameOptions => ("ifs.GameOpt.title", "Game Options"),
             RowId::AudioOptions => ("ifs.SoundOpt.title", "Audio Options"),
             RowId::GraphicsOptions => ("openbf.graphicsoptions", "Graphics Options"),
+            RowId::VrOptions => ("openbf.vroptions", crate::menu::SettingsPage::Vr.title()),
             RowId::Controls => ("ifs.controls.Vehicle_Unit", "Controls"),
             // Our own key (issue #194).
             RowId::SplitscreenOptions => ("openbf.split.options", "Splitscreen Options"),
@@ -427,6 +429,10 @@ pub struct ShellMenus {
 impl ShellMenus {
     /// The screens, their texts looked up by `text(key, English)`.
     pub fn new(text: &dyn Fn(&str, &str) -> String) -> ShellMenus {
+        Self::new_for_platform(text, cfg!(target_os = "android"))
+    }
+
+    fn new_for_platform(text: &dyn Fn(&str, &str) -> String, quest: bool) -> ShellMenus {
         let row = |id: RowId, enabled: bool| {
             let (k, e) = id.key();
             StackRow {
@@ -501,6 +507,15 @@ impl ShellMenus {
         );
         let launch_label = text("ifs.freeform.attack", "Attack");
         let pause_title = text("game.pause.title", "Game Menu");
+        let mut options = vec![
+            row(RowId::GameOptions, true),
+            row(RowId::AudioOptions, true),
+            row(RowId::GraphicsOptions, true),
+            row(RowId::Controls, true),
+        ];
+        if quest {
+            options.push(row(RowId::VrOptions, true));
+        }
         let mut menus = ShellMenus {
             page: Page::Title,
             main: stack(
@@ -573,17 +588,7 @@ impl ShellMenus {
                 row(RowId::CampaignQuitNo, true),
             ]),
             campaign_saves: campaign_saves::CampaignSaves::new(text),
-            options: stack(
-                opt_title,
-                vec![
-                    row(RowId::GameOptions, true),
-                    row(RowId::AudioOptions, true),
-                    row(RowId::GraphicsOptions, true),
-                    row(RowId::Controls, true),
-                ],
-                true,
-                0.0,
-            ),
+            options: stack(opt_title, options, true, 0.0),
             multiplayer,
             split_modes: stack(
                 text(players::TEXT_TITLE.0, players::TEXT_TITLE.1),
@@ -1065,6 +1070,9 @@ impl ShellMenus {
             }
             RowId::GraphicsOptions => {
                 return Some(ShellCommand::Settings(crate::menu::SettingsPage::Graphics))
+            }
+            RowId::VrOptions => {
+                return Some(ShellCommand::Settings(crate::menu::SettingsPage::Vr))
             }
             RowId::Controls => {
                 return Some(ShellCommand::Settings(crate::menu::SettingsPage::Controls))

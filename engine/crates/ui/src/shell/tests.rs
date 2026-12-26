@@ -1063,7 +1063,7 @@ fn option_rows_read_as_the_disc_writes_them() {
     );
 }
 
-/// §2.1-2.2: OPTIONS opens the overview (CTF dimmed), a group page adjusts with Left/Right and L1/R1, Triangle
+/// §2.1-2.2: OPTIONS opens the overview, a group page adjusts with Left/Right and L1/R1, Triangle
 /// walks back and asks for the prefs to be kept.
 #[test]
 fn session_options_pages() {
@@ -1072,7 +1072,7 @@ fn session_options_pages() {
     m.step(cross(), 0.0);
     assert_eq!(m.page, Page::Overview(0));
     let live: Vec<bool> = m.overview().iter().map(|(_, l)| *l).collect();
-    assert_eq!(live, [true, true, true, false, true, true]);
+    assert_eq!(live, [true; 6]);
     m.step(up(), 0.0);
     assert_eq!(m.page, Page::Overview(5), "wraps to Assault");
     m.step(cross(), 0.0);
@@ -1104,6 +1104,15 @@ fn session_options_pages() {
     assert!(matches!(m.page, Page::Group(..)), "Cross does nothing");
     assert_eq!(m.step(triangle(), 0.0), Some(IaCommand::Prefs));
     assert_eq!(m.page, Page::Overview(2));
+    m.step(down(), 0.0);
+    assert_eq!(m.page, Page::Overview(3), "CTF options are selectable");
+    m.step(cross(), 0.0);
+    assert!(matches!(m.page, Page::Group(Group::Ctf, _)));
+    m.step(press(|i| i.menu.left = true), 0.0);
+    m.step(down(), 0.0);
+    m.step(press(|i| i.menu.right = true), 0.0);
+    assert_eq!((m.options.ctf_numbots, m.options.ctf_score), (15, 6));
+    assert_eq!(m.step(triangle(), 0.0), Some(IaCommand::Prefs));
     m.step(triangle(), 0.0);
     assert_eq!(m.page, Page::Missions);
     assert_eq!(m.state, State::Command);
@@ -1179,7 +1188,11 @@ fn hunt_queues_the_native_matchup_from_the_selected_map() {
         let map = &shell.maps[index];
         assert!(map.runnable(&Mode::Hunt, &side));
         assert!(!map.runnable(&Mode::Hunt, &Side::Era(Era::Cw)));
-        shell.add(MapPick::One(index), mode.clone(), SidePick::One(side.clone()));
+        shell.add(
+            MapPick::One(index),
+            mode.clone(),
+            SidePick::One(side.clone()),
+        );
     }
     shell.focus_command(Cmd::Launch);
     let Some(IaCommand::Launch(playlist)) = shell.step(cross(), 0.0) else {
@@ -1502,13 +1515,18 @@ fn custom_eras_display_expand_and_launch() {
         (Mode::Con, "y" | "q9") => vec![["all".to_owned(), "imp".to_owned()]],
         _ => Vec::new(),
     };
-    let maps = catalog_with_mods_and_eras(&text, &bakes, &missions, &custom_era_missions, &mod_maps);
+    let maps =
+        catalog_with_mods_and_eras(&text, &bakes, &missions, &custom_era_missions, &mod_maps);
     let mut ia = InstantAction::new(
         maps,
         IaTexts::new(&|_, e| e.to_owned()),
         SessionOptions::default(),
     );
-    let idx = ia.maps.iter().position(|m| m.key == "mod_tst__tst").unwrap();
+    let idx = ia
+        .maps
+        .iter()
+        .position(|m| m.key == "mod_tst__tst")
+        .unwrap();
     ia.picked_map = MapPick::One(idx);
     ia.picked_mode = ModePick::One(Mode::Con);
     ia.state = State::Era;
@@ -1530,7 +1548,11 @@ fn custom_eras_display_expand_and_launch() {
     );
 
     // Selecting All Eras expands every era of the map, including custom eras.
-    ia.add(MapPick::One(idx), ModePick::One(Mode::Con), SidePick::AllEras);
+    ia.add(
+        MapPick::One(idx),
+        ModePick::One(Mode::Con),
+        SidePick::AllEras,
+    );
     let launched = ia.launch();
     assert_eq!(launched.len(), 4);
     assert_eq!(

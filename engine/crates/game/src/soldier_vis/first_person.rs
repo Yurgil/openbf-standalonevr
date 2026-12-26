@@ -429,13 +429,13 @@ impl SoldierVisuals {
             if let Some(bone) = arms.weapon {
                 let attach = bone_global(&arms.asset.skeleton, &state.palette, bone);
                 let model = at * attach.inverse();
-                Self::push_arms(&mut skinned, arms, state, model);
+                Self::push_arms(&mut skinned, arms, state, model, false);
             }
         }
         (skinned, draws)
     }
 
-    fn push_arms(skinned: &mut Vec<SkinnedDrawCmd>, arms: &FpArms, state: &FpState, model: Mat4) {
+    fn push_arms(skinned: &mut Vec<SkinnedDrawCmd>, arms: &FpArms, state: &FpState, model: Mat4, framed: bool) {
         for (mesh, tex, layer) in &arms.meshes {
             skinned.push(SkinnedDrawCmd {
                 mesh: *mesh,
@@ -444,11 +444,11 @@ impl SoldierVisuals {
                 model,
                 palette: state.palette.clone().into(),
                 layer: *layer,
+                framed,
                 light: render::LightPath::Character,
                 lit: Some(crate::point_light::soldier_sphere(
                     model.transform_point3(Vec3::ZERO),
                 )),
-                framed: true,
             });
         }
     }
@@ -494,7 +494,7 @@ impl SoldierVisuals {
             class.bf2,
             frame_scale(camera.fov_y, class.bf2),
         );
-        Self::push_arms(&mut skinned, a, state, model);
+        Self::push_arms(&mut skinned, a, state, model, true);
         if let (Some(bone), Some(weapon)) = (a.weapon, weapon) {
             let at: Mat4 = model * bone_global(skel, &state.palette, bone);
             if !hand.hidden {
@@ -652,6 +652,7 @@ mod tests {
             eye_offsets: None,
             weapons: [Some(pose), None],
             support_wrist: None,
+            extra_spread_mdeg: [0; 2],
             trigger_enabled: [true, false],
         });
         let camera = walk.camera();

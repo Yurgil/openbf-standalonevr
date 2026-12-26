@@ -202,6 +202,9 @@ fn bump_lit(in: VsOut, nb: vec3<f32>) -> vec3<f32> {
         let l2 = -normalize(globals.light2_dir);
         light2_g = linear_to_srgb(globals.light2_color) * (w.y * max(dot(nb, l2), 0.0) * bump_front(n, l2));
     }
+    if AO {
+        ambient_g = ao_bump(in, ambient_g);
+    }
     return clamp(ambient_g + sun_g, vec3<f32>(0.0), vec3<f32>(1.0)) + light2_g + max(in.lighting, vec3<f32>(0.0));
 }
 
@@ -231,6 +234,12 @@ fn shade_unfogged(in: VsOut) -> vec4<f32> {
         if bumped && bump_path(in.light) {
             light = linear_to_srgb(max(in.color.rgb, vec3<f32>(0.0))) * bump_lit(in, bump.nb);
         }
+        if AO {
+            light = ao_light(in, light);
+        }
+        if HDR {
+            return vec4<f32>(srgb_to_linear(tex_g * d_g * light), base.a);
+        }
         let out_g = min(tex_g * d_g * light, vec3<f32>(1.0));
         return vec4<f32>(srgb_to_linear(out_g), base.a);
     }
@@ -249,10 +258,17 @@ fn shade_unfogged(in: VsOut) -> vec4<f32> {
         // coverage: an opaque draw writes it nowhere, so it returns 1.
         case LIGHT_GLOW: {
             let gain = (1.0 + glow_as(texel.a, in.color.a) / 128.0) * globals.glow_gain;
+            if HDR {
+                return vec4<f32>(srgb_to_linear(linear_to_srgb(base.rgb * detail) * gain), 1.0);
+            }
             let d = min(linear_to_srgb(base.rgb * detail) * gain, vec3<f32>(1.0));
             return vec4<f32>(srgb_to_linear(d), 1.0);
         }
         case LIGHT_UNSCALED: {
+            if HDR {
+                let h = linear_to_srgb(base.rgb * detail) * 2.0 * globals.glow_gain;
+                return vec4<f32>(srgb_to_linear(h), base.a);
+            }
             let d = min(linear_to_srgb(base.rgb * detail) * 2.0 * globals.glow_gain, vec3<f32>(1.0));
             rgb = srgb_to_linear(d);
         }
@@ -262,7 +278,11 @@ fn shade_unfogged(in: VsOut) -> vec4<f32> {
             // terrain shading and PS2 GS MODULATE, clamping at white.
             let tex_g = linear_to_srgb(max(texel.rgb, vec3<f32>(0.0)));
             let d_g = detail_factor_display(uv);
-            rgb = srgb_to_linear(min(tex_g * d_g * (in.color.rgb * (255.0 / 128.0)), vec3<f32>(1.0)));
+            if HDR {
+                rgb = srgb_to_linear(tex_g * d_g * (in.color.rgb * (255.0 / 128.0)));
+            } else {
+                rgb = srgb_to_linear(min(tex_g * d_g * (in.color.rgb * (255.0 / 128.0)), vec3<f32>(1.0)));
+            }
         }
     }
     if in.light == LIGHT_TERRAIN && material.detail.w > 0.0 {
@@ -270,7 +290,11 @@ fn shade_unfogged(in: VsOut) -> vec4<f32> {
         let local = floor(in.world_pos.xz / patch_size) - floor(globals.camera_pos.xz / patch_size);
         let detail_alpha = textureSample(t_detail, s_color, in.world_pos.xz * material.detail.x / patch_size).a;
         if all(abs(local) <= vec2<f32>(1.0)) {
-            rgb = srgb_to_linear(clamp(linear_to_srgb(rgb) * (2.0 * detail_alpha), vec3<f32>(0.0), vec3<f32>(1.0)));
+            if HDR {
+                rgb = srgb_to_linear(max(linear_to_srgb(max(rgb, vec3<f32>(0.0))) * (2.0 * detail_alpha), vec3<f32>(0.0)));
+            } else {
+                rgb = srgb_to_linear(clamp(linear_to_srgb(rgb) * (2.0 * detail_alpha), vec3<f32>(0.0), vec3<f32>(1.0)));
+            }
         }
     }
     return vec4<f32>(rgb, base.a);
@@ -376,7 +400,7 @@ fn fs_terrain_layer_display(in: VsOut) -> @location(0) vec4<f32> {
 fn fs_fade(raw: VsOut) -> @location(0) vec4<f32> {
     let in = affine_in(raw);
     far_cull(in);
-    return vec4<f32>(shade(in).rgb, far_fade(in.fog_depth));
+    return stored(vec4<f32>(shade(in).rgb, far_fade(in.fog_depth)));
 }
 
 @fragment
@@ -384,7 +408,7 @@ fn fs_mask_fade(raw: VsOut) -> @location(0) vec4<f32> {
     let in = affine_in(raw);
     far_cull(in);
     mask_test(in);
-    return vec4<f32>(shade(in).rgb, far_fade(in.fog_depth));
+    return stored(vec4<f32>(shade(in).rgb, far_fade(in.fog_depth)));
 }
 
 @fragment
@@ -392,7 +416,7 @@ fn fs_blend_fade(raw: VsOut) -> @location(0) vec4<f32> {
     let in = affine_in(raw);
     far_cull(in);
     let c = shade(in);
-    return vec4<f32>(c.rgb, c.a * far_fade(in.fog_depth));
+    return stored(vec4<f32>(c.rgb, c.a * far_fade(in.fog_depth)));
 }
 
 // WATER draws (`render::DrawLayer::Water`): the map's surface, composited by
@@ -625,9 +649,9 @@ fn fs_sky(in: VsOut) -> @location(0) vec4<f32> {
     if in.light == LIGHT_GLOW || in.light == LIGHT_UNSCALED {
         let gain = emission_gain(texel.a, in);
         let rgb = srgb_to_linear(min(linear_to_srgb(base.rgb) * gain, vec3<f32>(1.0)));
-        return vec4<f32>(rgb, select(base.a, 1.0, in.light == LIGHT_GLOW));
+        return stored(vec4<f32>(rgb, select(base.a, 1.0, in.light == LIGHT_GLOW)));
     }
-    return base;
+    return stored(base);
 }
 
 @fragment
@@ -646,6 +670,5 @@ fn fs_sky_bloom(in: VsOut) -> @location(0) vec4<f32> {
 // (`analysis/re-bf2-geonosis-atmosphere.md`).
 @fragment
 fn fs_sky_lit(in: VsOut) -> @location(0) vec4<f32> {
-    return shade_unfogged(in);
+    return stored(shade_unfogged(in));
 }
-

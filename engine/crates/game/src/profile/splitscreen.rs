@@ -196,6 +196,10 @@ pub const SETTING_SCOPES: &[(&str, SettingScope)] = {
         ("scene_softness", Host),
         ("window_mode", Host),
         ("last_fullscreen", Host),
+        ("quest_stereo", Host),
+        ("quest_weapon_motion", Host),
+        ("low_power_resolution", Host),
+        ("vr_hud_layout", Host),
         // The LAN join list (dev-phase, read once).
         ("recent_hosts", Host),
         // The Splitscreen page.

@@ -28,6 +28,7 @@ pub enum SettingsPage {
     Game,
     Audio,
     Graphics,
+    Vr,
     Controls,
     KeyboardMouse,
     Gamepad,
@@ -46,6 +47,7 @@ impl SettingsPage {
             Self::Game => "Game Options",
             Self::Audio => "Audio Options",
             Self::Graphics => "Graphics Options",
+            Self::Vr => "VR Options",
             Self::Controls => "Controls",
             Self::KeyboardMouse => "Keyboard / Mouse",
             Self::Gamepad => "Gamepad",
@@ -80,9 +82,11 @@ impl SettingsPage {
                 NetworkMeter,
                 ResetGraphics,
             ],
+            Self::Vr => &[QuestStereo, QuestWeaponMotion, HudLayout, LowPowerResolution],
             Self::Controls => &[Settings(Self::KeyboardMouse), Settings(Self::Gamepad)],
             Self::KeyboardMouse => &[
                 MouseSensitivity,
+                Assist,
                 InvertY,
                 EditBindings(Infantry),
                 EditBindings(Vehicle),
@@ -238,6 +242,19 @@ pub fn draw_fps_counter_note(
 }
 
 impl PausePage {
+    /// Use the same optional rows as the visible Options list when restoring focus.
+    pub fn parent_selection(self, quest: bool) -> Option<(Self, usize)> {
+        let (page, row) = self.parent()?;
+        let model = super::MenuModel {
+            page: Some(page),
+            quest_stereo: quest.then_some(false),
+            split: (self == Self::Settings(SettingsPage::Splitscreen)).then(Default::default),
+            ..Default::default()
+        };
+        let cursor = super::rows(&model).iter().position(|r| *r == row)?;
+        Some((page, cursor))
+    }
+
     /// Back returns to the containing page and restores its selection.
     pub fn parent(self) -> Option<(Self, Row)> {
         let (page, row) = match self {
@@ -253,7 +270,7 @@ impl PausePage {
                 )
             }
             Self::Settings(category) => (Self::Options, Row::Settings(category)),
-            Self::HudLayout => (Self::Settings(SettingsPage::Graphics), Row::HudLayout),
+            Self::HudLayout => (Self::Settings(SettingsPage::Vr), Row::HudLayout),
             Self::Cheats => (Self::Settings(SettingsPage::Game), Row::Cheats),
         };
         Some((page, row))

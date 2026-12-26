@@ -1,7 +1,8 @@
 //! The user's layout of the peripheral Quest HUD.
 
 use crate::menu::MenuInput;
-use egui::{Align2, Color32, Rect, RichText, Vec2};
+use crate::typography::hud_editor;
+use egui::{Align2, Color32, Rect, Vec2};
 use std::collections::BTreeMap;
 
 pub type Layout = BTreeMap<String, [f32; 3]>;
@@ -157,7 +158,6 @@ impl Editor {
             egui::pos2(screen.right() - (screen.width() - width) * 0.49, screen.center().y),
             Vec2::splat(side),
         );
-        let font = |scale| egui::FontId::proportional(h * scale);
         let panel = egui::Area::new(egui::Id::new("vr_hud_layout_editor"))
             .movable(false)
             .fixed_pos(screen.min + Vec2::new(0.04 * h, 0.11 * h))
@@ -167,8 +167,8 @@ impl Editor {
                     .show(ui, |ui| {
                         ui.set_width((width - 0.046 * h).max(1.0));
                         ui.spacing_mut().item_spacing.y = h * 0.014;
-                        ui.style_mut().override_font_id = Some(font(0.030));
-                        ui.label(RichText::new("VR HUD Layout").font(font(0.042)).strong());
+                        ui.style_mut().override_font_id = Some(hud_editor::controls(h));
+                        ui.label(hud_editor::title(h, "VR HUD Layout"));
                         ui.horizontal(|ui| {
                             ui.label(if self.row == 0 { "›" } else { " " });
                             if ui.button("◀").clicked() { self.change_element(-1); }
@@ -195,16 +195,16 @@ impl Editor {
                                 done |= self.step(MenuInput { confirm: true, ..Default::default() });
                             }
                         }
-                        ui.label(RichText::new("Stick ↑↓ Select  ·  ←→ Adjust  ·  A Activate  ·  B Done")
-                            .font(font(0.020)).color(Color32::LIGHT_GRAY));
-                        if let Some(error) = &self.error { ui.colored_label(Color32::LIGHT_RED, error); }
+                        ui.label(hud_editor::help(h,
+                            "Stick ↑↓ Select  ·  ←→ Adjust  ·  A Activate  ·  B Done"));
+                        if let Some(error) = &self.error { ui.colored_label(hud_editor::ERROR_COLOR, error); }
                         done
                     }).inner
             });
         let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Middle, egui::Id::new("vr_hud_preview")));
         painter.rect_stroke(preview, 2.0, egui::Stroke::new(1.0_f32, Color32::GRAY), egui::StrokeKind::Inside);
         painter.text(preview.center_top() - Vec2::new(0.0, 0.008 * h), Align2::CENTER_BOTTOM,
-            "HUD Preview", font(0.025), Color32::WHITE);
+            "HUD Preview", hud_editor::preview(h), hud_editor::PREVIEW_COLOR);
         (preview, panel.inner)
     }
 

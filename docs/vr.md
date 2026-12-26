@@ -73,6 +73,10 @@ All functionality from the earlier experimental OpenXR VR branch is preserved:
 | Left X / Left A | Enter or leave vehicles / interact |
 | **F10** in desktop window | Recenter headset origin and seated height |
 
+On standalone Quest 3, open **Options → VR Options** for **Stereo View** and
+**Immersive Weapons**. See [weapon handling](quest-android.md#weapon-handling-on-quest-3)
+for the two-handed grip, recoil, spread and Touch vibration.
+
 ### In vehicles, turrets and remotes
 
 | Input | Action |

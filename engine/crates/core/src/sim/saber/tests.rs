@@ -134,6 +134,7 @@ fn quest_saber_camera_follows_the_selected_view_without_spatial_combat() {
         eye_offsets: None,
         weapons: [None; 2],
         support_wrist: None,
+        extra_spread_mdeg: [0; 2],
         trigger_enabled: [false; 2],
     };
 

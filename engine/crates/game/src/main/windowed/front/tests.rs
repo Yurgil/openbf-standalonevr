@@ -1,6 +1,7 @@
 //! Regression tests for the shell front screens, extracted from the facade.
 //! Logical test names and selectors are unchanged.
 
+use super::super::BattleSetup;
 use super::*;
 
 /// Tests: a mono take of `secs` seconds that no test opens (28 frames
@@ -17,6 +18,59 @@ pub(in super::super) fn test_take(secs: u32) -> audio::StreamTake {
         frequency: 28,
         block_size: 16 * 1024,
     }
+}
+
+#[test]
+fn quest_settings_persist_from_shell_to_pause_and_back() {
+    use ui::menu::{MenuAction, SettingsPage};
+    let dir = std::env::temp_dir().join(format!("openbf-quest-options-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let store = game::profile::Store::new(dir.clone());
+    let profile = store.create("Quest", core::skill::Difficulty::Normal).unwrap();
+    assert!(profile.settings.quest_weapon_motion);
+    assert!(!profile.settings.quest_stereo);
+    let id = profile.id().unwrap();
+    let mut app = App::new(
+        dir.clone(),
+        dir.clone(),
+        super::super::tests::setup(None),
+        None,
+        None,
+        None,
+        profile,
+    );
+    let mut front = FrontShell::new(&dir);
+    front.menus.page = ui::shell_ps2::Page::Options;
+    front.settings_root = PausePage::Settings(SettingsPage::Vr);
+    front.settings = Some((front.settings_root, 0));
+    for action in [
+        MenuAction::SetQuestStereo(true),
+        MenuAction::SetQuestWeaponMotion(false),
+        MenuAction::ClosePage,
+    ] {
+        app.apply_shell_setting(&mut front, action);
+    }
+    assert!(front.settings.is_none());
+    assert_eq!(front.menus.page, ui::shell_ps2::Page::Options);
+    let mut saved = store.select(id).unwrap();
+    assert!(saved.settings.quest_stereo && !saved.settings.quest_weapon_motion);
+
+    let walk = game::walk::WalkSim::new(7, glam::Vec3::ZERO, None);
+    let mut session = ui::shell::SessionOptions::default();
+    for action in [
+        MenuAction::SetQuestWeaponMotion(true),
+        MenuAction::ToggleLowPowerResolution,
+        MenuAction::ResetGraphics,
+    ] {
+        menu_actions::persist_host(&mut saved, &mut session, action, &walk);
+    }
+    let restored = store.select(id).unwrap().settings;
+    assert!(restored.quest_stereo && restored.low_power_resolution);
+    assert!(restored.quest_weapon_motion);
+    menu_actions::persist_host(&mut saved, &mut session, MenuAction::SetQuestStereo(false), &walk);
+    let restored = store.select(id).unwrap().settings;
+    assert!(!restored.quest_stereo && restored.quest_weapon_motion);
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 /// A settings change made in a vehicle (the real `apply_shell_setting`
@@ -267,34 +321,8 @@ fn occupied_binding_leaves_the_displaced_action_unassigned() {
 
 #[test]
 fn rejected_wheel_binding_explains_rejection_and_focus_loss_cancels() {
-    let setup = super::super::BattleSetup {
-        seed: 42,
-        difficulty: Default::default(),
-        spawn: (0.0, 0.0),
-        spawn_set: false,
-        targets: false,
-        ai: None,
-        ai_cap: None,
-        team_size_pct: None,
-        xl: false,
-        tickets: 250,
-        tickets_set: false,
-        ticket_pct: 100,
-        time_limit: 0,
-        space_score_limit: core::sim::DEFAULT_SCORE_LIMIT,
-        cheats: Default::default(),
-        teams: None,
-        classes_dir: Default::default(),
-        mission: None,
-        vehicle: None,
-        mission_file: None,
-        player_team: 0,
-        heroes: Some(core::sim::heroes::HeroRules::default()),
-        dlc_heroes: false,
-        netplay_rows: false,
-        opening_humans: [0; 2],
-        score_limit: core::sim::deathmatch::ASSAULT_SCORE_LIMIT,
-        gc: None,
+    let setup = BattleSetup {
+        ..BattleSetup::base(42, Default::default(), Default::default())
     };
     let mut app = App::new(
         Default::default(),
@@ -329,34 +357,8 @@ fn rejected_wheel_binding_explains_rejection_and_focus_loss_cancels() {
 
 #[test]
 fn controls_model_shows_friendly_key_names_in_shell_and_battle() {
-    let setup = crate::BattleSetup {
-        seed: 42,
-        difficulty: Default::default(),
-        spawn: (0.0, 0.0),
-        spawn_set: false,
-        targets: false,
-        ai: None,
-        ai_cap: None,
-        team_size_pct: None,
-        xl: false,
-        tickets: 250,
-        tickets_set: false,
-        ticket_pct: 100,
-        time_limit: 0,
-        space_score_limit: core::sim::DEFAULT_SCORE_LIMIT,
-        cheats: Default::default(),
-        teams: None,
-        classes_dir: Default::default(),
-        mission: None,
-        vehicle: None,
-        mission_file: None,
-        player_team: 0,
-        heroes: Some(core::sim::heroes::HeroRules::default()),
-        dlc_heroes: false,
-        netplay_rows: false,
-        opening_humans: [0; 2],
-        score_limit: core::sim::deathmatch::ASSAULT_SCORE_LIMIT,
-        gc: None,
+    let setup = BattleSetup {
+        ..BattleSetup::base(42, Default::default(), Default::default())
     };
     let mut app = App::new(
         Default::default(),
@@ -395,4 +397,40 @@ fn controls_model_shows_friendly_key_names_in_shell_and_battle() {
     assert_eq!(value_of("Roll / Stance"), Some("Left Ctrl"));
     assert_eq!(value_of("Sprint"), Some("Left Shift"));
     assert_eq!(value_of("Squad move out"), Some("Up"));
+}
+
+/// Instant Action opened again after the first player's profile changed shows
+/// the new profile's AI difficulty, and leaving Session Options keeps it.
+#[test]
+fn instant_action_opens_with_the_current_profiles_difficulty() {
+    use core::skill::Difficulty;
+    let dir = std::env::temp_dir().join(format!("openbf-ia-difficulty-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir(&dir).unwrap();
+    let store = game::profile::Store::new(dir.clone());
+    let mut app = App::new(
+        dir.clone(),
+        dir.clone(),
+        super::super::tests::setup(None),
+        None,
+        None,
+        None,
+        Default::default(),
+    );
+    app.profile = store.create("Ann", Difficulty::Easy).unwrap();
+    app.profile_store = Some(store.clone());
+    let mut front = FrontShell::new(&dir);
+    app.open_instant_action(&mut front);
+    let level = |front: &FrontShell| front.ia.as_ref().unwrap().options.difficulty;
+    assert_eq!(level(&front), game::shell_ia::ia_level(Difficulty::Easy));
+    front.ia_open = false;
+
+    let cy = store.create_quiet("Cy", Difficulty::Hard).unwrap();
+    app.apply_host_profile(&mut front, cy);
+    app.open_instant_action(&mut front);
+    assert_eq!(level(&front), game::shell_ia::ia_level(Difficulty::Hard));
+    let options = front.ia.as_ref().unwrap().options;
+    app.keep_session_prefs(&options);
+    assert_eq!(app.profile.settings.difficulty, Difficulty::Hard);
+    let _ = std::fs::remove_dir_all(&dir);
 }

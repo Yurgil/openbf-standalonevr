@@ -16,13 +16,13 @@ pub const SCHEMA: u32 = 1;
 
 /// One entry per `REBAKE_GROUPS` group in scripts/rebake.sh, plus `extract-iso`.
 pub const GROUP_VERSIONS: &[(&str, u32)] = &[
-    ("tat1", 7),
+    ("tat1", 8),
     ("tat2", 8),
-    ("maps", 10),
+    ("maps", 11),
     ("common", 14),
-    ("side", 7),
+    ("side", 8),
     ("dlc", 6),
-    ("classes", 4),
+    ("classes", 5),
     ("sounds", 3),
     ("global-sound", 3),
     ("load", 2),
@@ -74,8 +74,18 @@ mod tests {
     fn versions_format_is_the_json_pack_reads() {
         let value: serde_json::Value = serde_json::from_str(&format_versions_json()).unwrap();
         assert_eq!(value["schema"], 1);
-        assert_eq!(value["groups"]["sounds"], GROUP_VERSIONS.iter().find(|(n, _)| *n == "sounds").unwrap().1);
-        assert_eq!(value["groups"].as_object().unwrap().len(), GROUP_VERSIONS.len());
+        assert_eq!(
+            value["groups"]["sounds"],
+            GROUP_VERSIONS
+                .iter()
+                .find(|(n, _)| *n == "sounds")
+                .unwrap()
+                .1
+        );
+        assert_eq!(
+            value["groups"].as_object().unwrap().len(),
+            GROUP_VERSIONS.len()
+        );
         assert!(value["target"].as_str().unwrap().contains('-'));
     }
 }

@@ -205,8 +205,8 @@ pub struct Settings {
     #[serde(default)]
     pub graphics_tier: crate::graphics_tier::GraphicsTier,
     /// The colour style (D2); `None` is the tier's own
-    /// (`graphics_tier::ColourStyle::for_tier`). No row yet: the grade
-    /// arrives with High's HDR packet.
+    /// (`graphics_tier::ColourStyle::for_tier`). No row yet: the HDR world is in, but its
+    /// grade LUT holds the identity until the Sci-fi grade is made.
     #[serde(default)]
     pub colour_style: Option<crate::graphics_tier::ColourStyle>,
     /// Automatic quality (LAN §8b.2, `game::quality_governor`): the world's
@@ -240,6 +240,12 @@ pub struct Settings {
     /// The Quest battle view. Older profiles open in the flat mode.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub quest_stereo: bool,
+    /// Affects only solo Quest infantry using tracked guns in stereo.
+    #[serde(default = "yes", skip_serializing_if = "is_enabled")]
+    pub quest_weapon_motion: bool,
+    /// Quest keeps a fixed, per-eye scale independently of the flat-view governor.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub low_power_resolution: bool,
     #[serde(default, skip_serializing_if = "ui::hud_layout::Layout::is_empty")]
     pub vr_hud_layout: ui::hud_layout::Layout,
     #[serde(default, deserialize_with = "keyboard_bindings")]
@@ -348,7 +354,6 @@ impl Settings {
         self.fps_counter = defaults.fps_counter;
         self.network_meter = defaults.network_meter;
         self.auto_quality = defaults.auto_quality;
-        self.quest_stereo = defaults.quest_stereo;
         self.colour_style = defaults.colour_style;
         self.set_graphics_tier(defaults.graphics_tier);
         self.hard_shadows = defaults.hard_shadows;
@@ -363,6 +368,11 @@ impl Settings {
         self.scene_softness = o.scene_softness;
         self.terrain_lod = o.terrain_lod;
     }
+}
+
+// Keep a default profile byte-for-byte compatible with existing saves.
+fn is_enabled(value: &bool) -> bool {
+    *value
 }
 
 impl Default for Settings {
@@ -399,6 +409,8 @@ impl Default for Settings {
             window_mode: ui::menu::WindowMode::Borderless,
             last_fullscreen: ui::menu::WindowMode::Borderless,
             quest_stereo: false,
+            quest_weapon_motion: true,
+            low_power_resolution: false,
             vr_hud_layout: Default::default(),
             keyboard_bindings: crate::kbm::Bindings::default(),
             controller_bindings: input::Mapping::default(),
@@ -585,6 +597,13 @@ pub struct Profile {
     pub career: Career,
     #[serde(default)]
     pub campaign: CampaignProgress,
+    /// The profile's folder under `galactic/`, when it is not the one its
+    /// name gives: a rename keeps the old folder, and a new profile whose
+    /// name's folder is taken gets a free one. Read it by
+    /// [`Profile::gc_folder`]. The catalog keeps it in a file of its own
+    /// (`store.rs`).
+    #[serde(skip)]
+    gc_folder: Option<String>,
     #[serde(skip)]
     slot: Option<store::Slot>,
     /// Issue #194: a splitscreen seat's profile ([`Store::bind`],
@@ -593,6 +612,23 @@ pub struct Profile {
     /// belongs to the host.
     #[serde(skip)]
     seat: bool,
+}
+
+/// The Galactic Conquest save folder a profile name gives: every character a
+/// folder name might not hold becomes `_`.
+pub fn gc_folder_key(name: &str) -> String {
+    if name.is_empty() {
+        return "default".into();
+    }
+    name.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
 }
 
 /// A loaded mouse sensitivity, kept on the menu's row: an out-of-range or
@@ -688,6 +724,24 @@ impl Profile {
     /// Seats use it to refuse a profile another seat holds.
     pub fn id(&self) -> Option<u64> {
         self.slot.as_ref().map(|s| s.id())
+    }
+
+    /// The folder under `galactic/` holding this profile's Galactic Conquest
+    /// saves. A rename does not change it.
+    pub fn gc_folder(&self) -> String {
+        self.gc_folder
+            .clone()
+            .unwrap_or_else(|| gc_folder_key(&self.name))
+    }
+
+    /// Rename this profile in the catalog and here. Everything else it holds
+    /// stays. An error (a bad or taken name) changes nothing.
+    pub fn rename(&mut self, name: &str) -> Result<()> {
+        let slot = self.slot.as_ref().context("This profile is not saved")?;
+        let (name, gc_folder) = slot.rename(name)?;
+        self.name = name;
+        self.gc_folder = gc_folder;
+        Ok(())
     }
 
     /// Mark this profile as a splitscreen seat's: with no catalog slot it
@@ -851,7 +905,15 @@ mod tests {
     /// exactly once, and nothing else.
     #[test]
     fn every_setting_has_one_scope() {
-        let text = ron::to_string(&Settings::default()).unwrap();
+        // Populate Quest fields omitted from a default profile before enumerating keys.
+        let mut settings = Settings {
+            quest_stereo: true,
+            quest_weapon_motion: false,
+            low_power_resolution: true,
+            ..Default::default()
+        };
+        settings.vr_hud_layout.insert("map".into(), [0.0, 0.0, 1.0]);
+        let text = ron::to_string(&settings).unwrap();
         let ron::Value::Map(map) = ron::from_str::<ron::Value>(&text).unwrap() else {
             panic!("Settings did not serialize as a map");
         };
@@ -1156,6 +1218,32 @@ mod tests {
         };
         let back: Settings = ron::from_str(&ron::to_string(&s).unwrap()).unwrap();
         assert_eq!(back.difficulty, Difficulty::Elite);
+    }
+
+    #[test]
+    fn quest_weapon_motion_defaults_and_round_trips() {
+        assert!(Settings::default().quest_weapon_motion);
+        assert!(!ron::to_string(&Settings::default()).unwrap().contains("quest_weapon"));
+        let old: Settings = ron::from_str("(assist_intensity: 0.5)").unwrap();
+        assert!(old.quest_weapon_motion && !old.quest_stereo);
+        // An older build could write extra tuning values alongside the switch.
+        let mut settings: Settings = ron::from_str(
+            "(quest_weapon_motion: false, quest_weapon_tuning: (80, 75, 95, 0), quest_weapon_spread: 60)",
+        ).unwrap();
+        assert!(!settings.quest_weapon_motion);
+        for stereo in [true, false] {
+            for enabled in [true, false] {
+                settings.quest_stereo = stereo;
+                settings.quest_weapon_motion = enabled;
+                settings.low_power_resolution = true;
+                settings.reset_graphics();
+                let saved = ron::to_string(&settings).unwrap();
+                let loaded: Settings = ron::from_str(&saved).unwrap();
+                assert_eq!(loaded.quest_weapon_motion, enabled);
+                assert_eq!(loaded.quest_stereo, stereo);
+                assert!(loaded.low_power_resolution);
+            }
+        }
     }
 
     #[test]

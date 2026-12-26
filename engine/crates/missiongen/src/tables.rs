@@ -1,8 +1,6 @@
 //! Static mission tables and Hunt/CTF balance configurations ported verbatim
 //! from scripts/gen_missions.py (lines 749-1936).
 
-use std::collections::BTreeMap;
-
 /// Map entry: (key, source_game, planet_dir, eras [(era, pc_stem, ps2_script)]).
 pub struct MapEntry {
     pub key: &'static str,
@@ -725,10 +723,7 @@ pub fn hunt_point_targets(key: &str) -> Option<[(i64, i64); 4]> {
         .map(|&(_, rows)| rows)
 }
 
-pub fn hunt_alive_with_extra(
-    base: [(i64, i64); 4],
-    extra: [(i64, i64); 4],
-) -> [(i64, i64); 4] {
+pub fn hunt_alive_with_extra(base: [(i64, i64); 4], extra: [(i64, i64); 4]) -> [(i64, i64); 4] {
     [
         (base[0].0 + extra[0].0, base[0].1 + extra[0].1),
         (base[1].0 + extra[1].0, base[1].1 + extra[1].1),
@@ -959,7 +954,10 @@ pub const CTF_GOAL_WEIGHTS: &[(&str, (i64, i64))] = &[
 
 pub const CTF_ARC_FIXES: &[(&str, &[(&str, bool)])] = &[
     ("dea1g_1flag", &[("compactor", false)]),
-    ("dea1c_1flag", &[("compactor", false), ("Connection41", false)]),
+    (
+        "dea1c_1flag",
+        &[("compactor", false), ("Connection41", false)],
+    ),
 ];
 
 pub fn ctf_side_targets(ps2_lower: &str) -> Option<(i64, i64)> {
@@ -1038,10 +1036,4 @@ pub fn is_camp_sky_only(layer: &str) -> bool {
         layer.to_ascii_lowercase().as_str(),
         "cor" | "kas" | "mus" | "yav"
     )
-}
-
-/// Keep unused import clean if needed later.
-#[allow(dead_code)]
-pub fn empty_str_map() -> BTreeMap<String, String> {
-    BTreeMap::new()
 }

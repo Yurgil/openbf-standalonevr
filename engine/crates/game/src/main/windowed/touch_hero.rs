@@ -237,6 +237,51 @@ mod tests {
     }
 
     #[test]
+    fn hidden_hud_can_answer_a_hero_offer_on_the_battle_map() {
+        use super::super::touch_battle_map::TouchBattleMap;
+
+        let layout = input::Mapping::ps2_default();
+        let now = Instant::now();
+        for (face, button, answer) in [
+            (A, ACCEPT, buttons::HERO_ACCEPT),
+            (B, DECLINE, buttons::HERO_DECLINE),
+        ] {
+            let mut map = TouchBattleMap::default();
+            let mut hero = TouchHero::default();
+            map.sample(true, Some(true), Some(false), Some(0));
+            assert!(map.shows_hero_offer(false));
+            assert!(!map.shows_hero_offer(true));
+            hero.sample(
+                Some(FIRST),
+                map.shows_hero_offer(true),
+                Some(false),
+                NEUTRAL,
+                now,
+            );
+            map.sample(true, Some(true), Some(true), Some(1));
+            for (rest, elapsed, face) in [
+                (false, Duration::ZERO, NEUTRAL),
+                (true, Duration::ZERO, NEUTRAL),
+                (true, HOLD, NEUTRAL),
+                (true, HOLD, face),
+            ] {
+                hero.sample(
+                    Some(FIRST),
+                    map.shows_hero_offer(true),
+                    Some(rest),
+                    face,
+                    now + elapsed,
+                );
+            }
+            let mapped = map.gameplay_buttons(&layout, |b| b == button && hero.passes(b));
+            assert_eq!(mapped, 0);
+            assert_eq!(hero.pad_buttons(mapped), answer);
+            map.sample(true, Some(true), Some(false), Some(500_000_000));
+            assert!(!map.shows_hero_offer(true));
+        }
+    }
+
+    #[test]
     fn offer_requires_a_fresh_rest_and_neutral_buttons_after_the_hold() {
         let mut hero = TouchHero::default();
         let now = Instant::now();

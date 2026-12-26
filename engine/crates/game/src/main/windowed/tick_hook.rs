@@ -141,6 +141,8 @@ pub(super) struct TickHook<'a> {
     pub xr: Option<&'a game::android::openxr::OpenXr>,
     #[cfg(target_os = "android")]
     pub touch_fire_hands: game::rumble::TouchFireHands,
+    #[cfg(target_os = "android")]
+    pub weapon_motion: &'a mut super::quest_weapon::WeaponMotion,
     pub matchlog: Option<&'a mut game::matchlog::MatchLog>,
     pub session_stats: Option<&'a mut game::session_stats::SessionStats>,
     pub frame_profile: Option<&'a mut game::frame_profile::FrameProfile>,
@@ -170,7 +172,7 @@ impl TickHook<'_> {
         if let Some(vis) = self.soldier_vis.as_deref_mut() {
             vis.mute_shots(walk.sim.tick, &muted);
         }
-        self.fx.ingest_posed(walk, self.soldier_vis.as_deref());
+        self.fx.ingest_posed(walk, self.soldier_vis.as_deref_mut());
         let effect_sounds = self.fx.take_sounds();
         let buff_loops = self.fx.buff_loops(&walk.sim);
         if let Some(vis) = self.soldier_vis.as_deref_mut() {
@@ -260,6 +262,15 @@ impl TickHook<'_> {
             st.stuck_alarm |= bb.tick(walk, Some(st.tick_pad));
             note_sounds(bb, self.sounds.as_deref_mut(), walk.sim.tick);
         }
+        // Record projectile origins before the kick. Motion still runs when
+        // the user turns off vibration or no Touch controller can vibrate.
+        #[cfg(target_os = "android")]
+        let gun_pulses = if !lockstep && walk.local_count() == 1 {
+            let remaining = walk.accum();
+            self.weapon_motion.after_tick(&mut walk.sim, remaining)
+        } else {
+            [None, None]
+        };
         if self.rumble_strength > 0.0 {
             if let Some(ext) = self.display_ext.filter(|_| !lockstep) {
                 ext.on_sim_events(&super::xr::sim_view(walk), self.rumble_strength);
@@ -268,22 +279,31 @@ impl TickHook<'_> {
             let touch_fire_hands = self.touch_fire_hands;
             #[cfg(not(target_os = "android"))]
             let touch_fire_hands = Default::default();
-            if let Some(feedback) = self.rumble_tick.pulse(
+            let feedback = self.rumble_tick.pulse(
                 &walk.sim,
                 walk.player,
                 st.previous_mount,
                 self.rumble_on_fire,
                 touch_fire_hands,
-            ) {
+            );
+            if let Some(feedback) = &feedback {
                 if let Some(g) = self.gilrs.as_deref_mut() {
                     if let Some((id, _)) = input::active_gamepad(g, self.active_pad) {
                         *self.rumble_effect =
                             input::rumble(g, id, feedback.pulse, self.rumble_strength);
                     }
                 }
-                #[cfg(target_os = "android")]
-                if let Some(xr) = self.xr {
-                    xr.play_haptics(&feedback, self.rumble_strength);
+            }
+            #[cfg(target_os = "android")]
+            if let Some(xr) = self.xr {
+                if self.rumble_on_fire && gun_pulses.iter().any(Option::is_some)
+                    && !self.rumble_tick.impact_active(walk.sim.tick)
+                {
+                    for pulse in gun_pulses.iter().flatten() {
+                        xr.play_haptics(pulse, self.rumble_strength);
+                    }
+                } else if let Some(feedback) = &feedback {
+                    xr.play_haptics(feedback, self.rumble_strength);
                 }
             }
         }

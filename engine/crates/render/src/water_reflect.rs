@@ -18,24 +18,51 @@ use crate::mesh::Instance;
 use crate::pipelines::PipelineDesc;
 use crate::{Camera, DrawCmd, DrawLayer, Globals, LightPath, Renderer, SkyShell};
 
-/// Non-sRGB `@group(3)` targets plus cached per-size render/copy views.
+/// Non-sRGB `@group(3)` targets plus cached per-size render/copy views. The
+/// reflection is half the view's size, or the full size for Enhanced water
+/// (`water_enhanced.rs`).
 #[derive(Clone)]
 pub(crate) struct WaterTargets {
     pub size: [u32; 2],
+    /// The reflection target's size.
+    pub reflect_size: [u32; 2],
     pub scene_tex: wgpu::Texture,
     reflect_tex: wgpu::Texture,
+    /// Without texture view formats (OpenGL) the reflection is read from
+    /// a plain copy, made after its pass (copy_reflection).
+    reflect_copy: Option<wgpu::Texture>,
     pub reflect_view: wgpu::TextureView,
     pub reflect_depth: wgpu::TextureView,
+    /// The non-sRGB views the surface samples (bindings 3 and 4).
+    pub scene_view: wgpu::TextureView,
+    pub reflect_sample_view: wgpu::TextureView,
     pub bg: wgpu::BindGroup,
 }
 
 pub(crate) struct WaterReflectState {
     pub pipeline: wgpu::RenderPipeline,
+    /// The same surface pipeline at 4 samples, for MSAA (`msaa.rs`); built
+    /// when MSAA is turned on ([`WaterReflectState::prepare_msaa`]).
+    pipeline_ms: std::sync::OnceLock<wgpu::RenderPipeline>,
+    /// Into the HDR world (`hdr.rs`) at 1 and 4 samples, built on first use.
+    pipeline_hdr: [std::sync::OnceLock<wgpu::RenderPipeline>; 2],
+    /// What the 4-sample twin is built from: layout, shader, fragment entry
+    /// point, colour format.
+    source: (
+        wgpu::PipelineLayout,
+        wgpu::ShaderModule,
+        &'static str,
+        wgpu::TextureFormat,
+    ),
     bgl: wgpu::BindGroupLayout,
     pub reflect_globals_buf: wgpu::Buffer,
     pub reflect_globals_bg: wgpu::BindGroup,
     sampler: wgpu::Sampler,
     targets: Vec<WaterTargets>,
+    /// The adapter takes texture view formats (resources::display_copy).
+    view_formats: bool,
+    /// The reflection size the last frame drew (tests read it).
+    pub last_reflect_size: Option<[u32; 2]>,
 }
 
 /// Prepared planar reflection draw list and mirrored GPU instances for one frame.
@@ -47,6 +74,24 @@ pub(crate) struct ReflectSetup {
     pub globals: Globals,
 }
 
+/// The water surface pipeline's shape, whatever its key.
+fn surface_desc<'a>(
+    layout: &'a wgpu::PipelineLayout,
+    buffers: &'a [wgpu::VertexBufferLayout<'a>],
+    fs: &'a str,
+) -> PipelineDesc<'a> {
+    PipelineDesc {
+        label: "map water normal pipeline",
+        layout,
+        vs: "vs_main",
+        buffers,
+        fs,
+        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+        depth_write: true,
+        depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+    }
+}
+
 impl WaterReflectState {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
@@ -55,9 +100,11 @@ impl WaterReflectState {
         texture_bgl: &wgpu::BindGroupLayout,
         palette_bgl: &wgpu::BindGroupLayout,
         points_buf: &wgpu::Buffer,
+        ao: (&wgpu::TextureView, &wgpu::Buffer),
         _format: wgpu::TextureFormat,
         display_target: wgpu::TextureFormat,
         use_display_fs: bool,
+        view_formats: bool,
     ) -> Self {
         let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("water normal bgl"),
@@ -81,21 +128,13 @@ impl WaterReflectState {
                 ),
             },
         );
-        let pipeline = PipelineDesc {
-            label: "map water normal pipeline",
-            layout: &layout,
-            vs: "vs_main",
-            buffers: &[crate::Vertex::layout(), Instance::rigid_layout()],
-            fs: if use_display_fs {
-                "fs_water_normal_display"
-            } else {
-                "fs_water_normal"
-            },
-            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-            depth_write: true,
-            depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
-        }
-        .build(device, &shader, display_target);
+        let fs = if use_display_fs {
+            "fs_water_normal_display"
+        } else {
+            "fs_water_normal"
+        };
+        let vb = [crate::Vertex::layout(), Instance::rigid_layout()];
+        let pipeline = surface_desc(&layout, &vb, fs).build(device, &shader, display_target);
 
         let reflect_globals_buf = crate::resources::buffer(
             device,
@@ -103,16 +142,14 @@ impl WaterReflectState {
             std::mem::size_of::<Globals>() as u64,
             wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         );
-        let reflect_globals_bg = crate::made::bind_group(
+        // The reflection never takes ambient occlusion: the blank history.
+        let reflect_globals_bg = crate::ssao::globals_group(
             device,
-            &wgpu::BindGroupDescriptor {
-                label: Some("water reflect globals bg"),
-                layout: globals_bgl,
-                entries: &[
-                    bindings::entire_buffer(0, &reflect_globals_buf),
-                    bindings::entire_buffer(1, points_buf),
-                ],
-            },
+            globals_bgl,
+            &reflect_globals_buf,
+            points_buf,
+            ao.0,
+            ao.1,
         );
         let sampler = crate::made::sampler(
             device,
@@ -128,11 +165,53 @@ impl WaterReflectState {
         );
         Self {
             pipeline,
+            pipeline_ms: std::sync::OnceLock::new(),
+            pipeline_hdr: Default::default(),
+            source: (layout, shader, fs, display_target),
             bgl,
             reflect_globals_buf,
             reflect_globals_bg,
             sampler,
             targets: Vec::new(),
+            view_formats,
+            last_reflect_size: None,
+        }
+    }
+
+    /// Build the multisampled surface pipeline ahead of the first MSAA frame.
+    pub fn prepare_msaa(&self, device: &wgpu::Device, samples: u32) {
+        self.pipeline_ms.get_or_init(|| {
+            let (layout, shader, fs, format) = &self.source;
+            let key = crate::PassKey::single(device, *format).with_samples(samples);
+            let vb = [crate::Vertex::layout(), Instance::rigid_layout()];
+            surface_desc(layout, &vb, fs).build_key(device, shader, key)
+        });
+    }
+
+    /// The surface pipeline for a pass of `samples` samples, into the HDR
+    /// world when `hdr` (the display entry point, the shader's `HDR` on).
+    pub fn pipeline_for(
+        &self,
+        device: &wgpu::Device,
+        samples: u32,
+        hdr: bool,
+    ) -> &wgpu::RenderPipeline {
+        if hdr {
+            return self.pipeline_hdr[usize::from(samples > 1)].get_or_init(|| {
+                let (layout, shader, _, _) = &self.source;
+                let key = crate::PassKey::single(device, crate::tonemap::HDR_FORMAT)
+                    .with_samples(samples)
+                    .with_hdr(true);
+                let vb = [crate::Vertex::layout(), Instance::rigid_layout()];
+                surface_desc(layout, &vb, "fs_water_normal_display").build_key(device, shader, key)
+            });
+        }
+        match samples {
+            1 => &self.pipeline,
+            _ => self
+                .pipeline_ms
+                .get()
+                .expect("MSAA water pipeline prepared"),
         }
     }
 
@@ -140,47 +219,86 @@ impl WaterReflectState {
         self.targets.clear();
     }
 
+    /// What the surface pipeline draws into: its colour format and whether
+    /// it takes the display entry point.
+    pub fn surface_target(&self) -> (wgpu::TextureFormat, bool) {
+        (self.source.3, self.source.2 == "fs_water_normal_display")
+    }
+
+    /// The surface's sampler (binding 5).
+    pub fn sampler(&self) -> &wgpu::Sampler {
+        &self.sampler
+    }
+
+    /// The reflection's size for a view of `size`: half, or the full size
+    /// when `full` (Enhanced water).
+    pub fn reflect_size(size: [u32; 2], full: bool) -> [u32; 2] {
+        match full {
+            true => [size[0].max(1), size[1].max(1)],
+            false => [(size[0] / 2).max(1), (size[1] / 2).max(1)],
+        }
+    }
+
     pub fn prepare_targets(
         &mut self,
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
         size: [u32; 2],
+        full: bool,
     ) -> WaterTargets {
-        if let Some(t) = self.targets.iter().find(|t| t.size == size) {
+        let [rw, rh] = Self::reflect_size(size, full);
+        self.last_reflect_size = Some([rw, rh]);
+        if let Some(t) = self.targets.iter().find(|t| {
+            t.size == size && t.reflect_size == [rw, rh] && t.reflect_tex.format() == format
+        }) {
             return t.clone();
         }
         if self.targets.len() >= 4 {
             self.targets.remove(0);
         }
         let non_srgb = format.remove_srgb_suffix();
-        let scene_tex = crate::resources::texture_2d(
+        // The reflection is read in display bytes through a second view, or
+        // through a plain copy without texture view formats (OpenGL). The
+        // HDR format has no sRGB twin: its own view serves.
+        let twin = self.view_formats && format.is_srgb();
+        let copy_usage = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
+        let (scene_tex, scene_view) = crate::resources::display_copy(
             device,
             "water scene copy",
             size,
             format,
-            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            &[non_srgb],
+            copy_usage,
+            self.view_formats,
         );
-        let scene_view = scene_tex.create_view(&wgpu::TextureViewDescriptor {
-            format: Some(non_srgb),
-            ..Default::default()
-        });
 
-        let rw = (size[0] / 2).max(1);
-        let rh = (size[1] / 2).max(1);
         let reflect_tex = crate::resources::texture_2d(
             device,
             "water reflection",
             [rw, rh],
             format,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            &[non_srgb],
+            wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
+            twin.then_some(non_srgb).as_slice(),
         );
         let reflect_view = reflect_tex.create_view(&wgpu::TextureViewDescriptor::default());
-        let reflect_sample_view = reflect_tex.create_view(&wgpu::TextureViewDescriptor {
-            format: Some(non_srgb),
-            ..Default::default()
-        });
+        let (reflect_copy, reflect_sample_view) = if twin || !format.is_srgb() {
+            let view = reflect_tex.create_view(&wgpu::TextureViewDescriptor {
+                format: Some(non_srgb),
+                ..Default::default()
+            });
+            (None, view)
+        } else {
+            let (tex, view) = crate::resources::display_copy(
+                device,
+                "water reflection copy",
+                [rw, rh],
+                format,
+                copy_usage,
+                false,
+            );
+            (Some(tex), view)
+        };
         let reflect_depth = create_depth_texture(device, rw, rh);
         let bg = crate::made::bind_group(
             device,
@@ -196,10 +314,14 @@ impl WaterReflectState {
         );
         let target = WaterTargets {
             size,
+            reflect_size: [rw, rh],
             scene_tex,
             reflect_tex,
+            reflect_copy,
             reflect_view,
             reflect_depth,
+            scene_view,
+            reflect_sample_view,
             bg,
         };
         let _ = &target.reflect_tex;
@@ -389,6 +511,8 @@ impl Renderer {
             occlusion_query_set: None,
         });
         if camera_y <= setup.water_y {
+            drop(pass);
+            target.copy_reflection(encoder);
             return 0;
         }
         let mut draw_calls = 0u32;
@@ -410,7 +534,7 @@ impl Renderer {
                     Self::sky_mode(shell).index(),
                 );
                 if bound != Some(idx) {
-                    pass.set_pipeline(&self.sky_pipelines[idx.0][idx.1][idx.2]);
+                    pass.set_pipeline(&self.world.sky_pipelines[idx.0][idx.1][idx.2]);
                     bound = Some(idx);
                 }
                 pass.set_bind_group(1, self.tex_bg(shell.texture), &[]);
@@ -434,10 +558,10 @@ impl Renderer {
             }
             if bound_layer != Some(first.layer) {
                 pass.set_pipeline(match (first.layer, fade) {
-                    (DrawLayer::Mask, false) => &self.mask_pipeline,
-                    (DrawLayer::Mask, true) => &self.fade_mask_pipeline,
-                    (_, false) => &self.pipeline,
-                    (_, true) => &self.fade_pipeline,
+                    (DrawLayer::Mask, false) => &self.world.mask_pipeline,
+                    (DrawLayer::Mask, true) => &self.world.fade_mask_pipeline,
+                    (_, false) => &self.world.pipeline,
+                    (_, true) => &self.world.fade_pipeline,
                 });
                 bound_layer = Some(first.layer);
             }
@@ -450,6 +574,22 @@ impl Renderer {
             draw_calls += 1;
             run_start = run_end;
         }
+        drop(pass);
+        target.copy_reflection(encoder);
         draw_calls
+    }
+}
+
+impl WaterTargets {
+    /// Copy the drawn reflection to the plain copy it is read from, where
+    /// there is one (no texture view formats).
+    fn copy_reflection(&self, encoder: &mut wgpu::CommandEncoder) {
+        if let Some(copy) = &self.reflect_copy {
+            encoder.copy_texture_to_texture(
+                self.reflect_tex.as_image_copy(),
+                copy.as_image_copy(),
+                self.reflect_tex.size(),
+            );
+        }
     }
 }

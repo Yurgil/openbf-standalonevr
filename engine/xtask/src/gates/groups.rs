@@ -42,7 +42,9 @@ impl Hooks {
         let r4 = repo.to_path_buf();
         Hooks {
             measure: Box::new(fid::fidelity_measure),
-            confirm_base: Box::new(move |cfg| fid::confirm_base(cfg, &r1.join(super::CONFIRM_BASE))),
+            confirm_base: Box::new(move |cfg| {
+                fid::confirm_base(cfg, &r1.join(super::CONFIRM_BASE))
+            }),
             card_allow: Box::new(move |tree| super::card_fidelity_allow(tree, &r2)),
             card_exposes: Box::new(move |tree| super::card_exposes(tree, &r3)),
             card_declares: Box::new(move |tree| {
@@ -118,10 +120,16 @@ impl Gates {
             .map(|s| super::split_tokens(s).into_iter().collect());
         let reference = (!o.alignment_reference.is_empty())
             .then(|| o.alignment_reference.clone())
-            .or_else(|| std::env::var("OPENBF_ALIGNMENT_REFERENCE").ok().filter(|s| !s.is_empty()));
+            .or_else(|| {
+                std::env::var("OPENBF_ALIGNMENT_REFERENCE")
+                    .ok()
+                    .filter(|s| !s.is_empty())
+            });
         let cases = if o.alignment_cases.is_empty() {
-            super::oracle_guard::shlex_split(&std::env::var("OPENBF_ALIGNMENT_CASES").unwrap_or_default())
-                .unwrap_or_default()
+            super::oracle_guard::shlex_split(
+                &std::env::var("OPENBF_ALIGNMENT_CASES").unwrap_or_default(),
+            )
+            .unwrap_or_default()
         } else {
             o.alignment_cases.clone()
         };
@@ -159,7 +167,15 @@ impl Gates {
         })
     }
 
-    pub fn row(&mut self, gate: &str, cmd: &str, rc: i32, value: &str, expected: &str, verdict: &str) {
+    pub fn row(
+        &mut self,
+        gate: &str,
+        cmd: &str,
+        rc: i32,
+        value: &str,
+        expected: &str,
+        verdict: &str,
+    ) {
         self.rows.push(Row {
             gate: gate.into(),
             cmd: cmd.into(),
@@ -175,7 +191,14 @@ impl Gates {
         self.out.join(rel)
     }
 
-    fn sh(&mut self, cmd: &str, cwd: &Path, env: Option<&Env>, out: &Path, lock: Lock) -> Result<i32> {
+    fn sh(
+        &mut self,
+        cmd: &str,
+        cwd: &Path,
+        env: Option<&Env>,
+        out: &Path,
+        lock: Lock,
+    ) -> Result<i32> {
         let env = env.cloned().unwrap_or_else(|| self.env.clone());
         self.exec.sh(cmd, cwd, &env, out, lock)
     }
@@ -186,7 +209,11 @@ impl Gates {
 
     /// gates.toml's baseline_dir, relative to the repo.
     fn baseline(&self, name: &str) -> PathBuf {
-        let d = self.exp.get("baseline_dir").map(Tv::py_str).unwrap_or_default();
+        let d = self
+            .exp
+            .get("baseline_dir")
+            .map(Tv::as_text)
+            .unwrap_or_default();
         self.repo.join(d).join(name)
     }
 
@@ -216,8 +243,10 @@ impl Gates {
     }
 
     pub fn g_alignment(&mut self) -> Result<()> {
-        let (Some(reference), false) = (self.alignment_reference.clone(), self.alignment_cases.is_empty())
-        else {
+        let (Some(reference), false) = (
+            self.alignment_reference.clone(),
+            self.alignment_cases.is_empty(),
+        ) else {
             self.row(
                 "alignment",
                 "cargo xtask alignment check",
@@ -228,9 +257,22 @@ impl Gates {
             );
             return Ok(());
         };
-        let manifest = self.tree.join("engine/Cargo.toml").to_string_lossy().into_owned();
+        let manifest = self
+            .tree
+            .join("engine/Cargo.toml")
+            .to_string_lossy()
+            .into_owned();
         let xtask: Vec<String> = [
-            "cargo", "run", "-q", "--locked", "--manifest-path", &manifest, "-p", "xtask", "--release", "--",
+            "cargo",
+            "run",
+            "-q",
+            "--locked",
+            "--manifest-path",
+            &manifest,
+            "-p",
+            "xtask",
+            "--release",
+            "--",
             "alignment",
         ]
         .map(String::from)
@@ -243,7 +285,13 @@ impl Gates {
         let report = self.p("alignment.json");
         let rs = |p: &Path| p.to_string_lossy().into_owned();
         let mut cmd = xtask.clone();
-        cmd.extend(["check".into(), "--reference".into(), reference.clone(), "--out".into(), rs(&report)]);
+        cmd.extend([
+            "check".into(),
+            "--reference".into(),
+            reference.clone(),
+            "--out".into(),
+            rs(&report),
+        ]);
         cmd.extend(["--table".into(), rs(&self.p("alignment.csv"))]);
         cmd.extend(case_args.clone());
         if report.is_file() {
@@ -290,7 +338,11 @@ impl Gates {
                 }
             }
         };
-        let verdict = if rc == 0 && valid && clean { "PASS" } else { "FAIL" };
+        let verdict = if rc == 0 && valid && clean {
+            "PASS"
+        } else {
+            "FAIL"
+        };
         self.row(
             "alignment",
             &line,
@@ -343,7 +395,14 @@ impl Gates {
             if failure_gate == "build" {
                 self.build_rc = rc;
             }
-            self.row(failure_gate, &cmd, rc, &format!("FAILED {DASH} see {log}"), "", "FAIL");
+            self.row(
+                failure_gate,
+                &cmd,
+                rc,
+                &format!("FAILED {DASH} see {log}"),
+                "",
+                "FAIL",
+            );
         } else {
             self.built.extend(want);
         }
@@ -355,7 +414,7 @@ impl Gates {
         let rc = self.sh("./ci.sh", &eng, None, &self.p("ci.txt"), Lock::Ci)?;
         let n = plan::ci_counts(&read_lossy(&self.p("ci.txt")));
         let e = self.exp.get("ci").cloned().unwrap_or_else(Tv::empty);
-        let g = |k: &str| e.get(k).map(Tv::py_str).unwrap_or_default();
+        let g = |k: &str| e.get(k).map(Tv::as_text).unwrap_or_default();
         let val = format!("{} / {} / {}", n[0], n[1], n[2]);
         let exp = format!("{} / {} / {}", g("passed"), g("failed"), g("ignored"));
         let verdict = if rc != 0 || n[1] != 0 {
@@ -379,19 +438,34 @@ impl Gates {
         }
         if self.golden_arg != "auto" && self.golden_arg != "all" {
             return (
-                self.golden_arg.split(',').filter(|g| !g.is_empty()).map(String::from).collect(),
+                self.golden_arg
+                    .split(',')
+                    .filter(|g| !g.is_empty())
+                    .map(String::from)
+                    .collect(),
                 "--golden-groups".into(),
             );
         }
-        plan::plan_goldens(&self.tree, &self.repo, &self.base, self.golden_arg == "all", &self.golden_mark)
+        plan::plan_goldens(
+            &self.tree,
+            &self.repo,
+            &self.base,
+            self.golden_arg == "all",
+            &self.golden_mark,
+        )
     }
 
     pub fn g_gpu(&mut self) -> Result<()> {
         let (groups, why) = self.golden_plan();
-        let plan_j = super::json::J::Obj(vec![
-            ("groups".into(), super::json::J::strs(&groups)),
-            ("why".into(), super::json::J::s(&why)),
-        ]);
+        #[derive(serde::Serialize)]
+        struct GoldensPlan<'a> {
+            groups: &'a [String],
+            why: &'a str,
+        }
+        let plan_j = GoldensPlan {
+            groups: &groups,
+            why: &why,
+        };
         super::save_json(&self.p("goldens_plan.json"), &plan_j)?;
         if groups.is_empty() {
             self.row(
@@ -408,7 +482,16 @@ impl Gates {
         println!("[gates] goldens: {} ({why})", groups.join(" "));
         let t = self.tree.display().to_string();
         let tree = self.tree.clone();
-        let rc1 = self.sh(&format!("{t}/scripts/gpu_tests.sh --render"), &tree, None, &self.p("gpu_render.txt"), Lock::Gpu)?;
+        // The goldens are not tracked by git, so git status cannot see
+        // them move: compare hashes before and after the run instead.
+        let before = super::goldens::snapshot(&tree)?;
+        let rc1 = self.sh(
+            &format!("{t}/scripts/gpu_tests.sh --render"),
+            &tree,
+            None,
+            &self.p("gpu_render.txt"),
+            Lock::Gpu,
+        )?;
         let rc2 = self.sh(
             &format!("{t}/scripts/goldens.sh {}", groups.join(" ")),
             &tree,
@@ -416,32 +499,27 @@ impl Gates {
             &self.p("goldens_regen.txt"),
             Lock::Gpu,
         )?;
-        let st = std::process::Command::new("git")
-            .arg("-C")
-            .arg(&self.tree)
-            .args(["status", "--porcelain", "--", "engine/goldens"])
-            .output()
-            .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
-            .unwrap_or_default();
-        let moved: Vec<String> = st
-            .lines()
-            .filter(|l| !super::policy::strip(l).is_empty())
-            .map(|l| super::policy::strip(l.get(3..).unwrap_or("")).to_string())
-            .collect();
+        let after = super::goldens::snapshot(&tree)?;
+        let moved = super::goldens::moved_between(&before, &after);
+        drop(after);
         if !moved.is_empty() {
-            super::goldens::golden_report(&self.tree, &moved, &self.p("goldens"))?;
+            super::goldens::golden_report(&tree, &before, &moved, &self.p("goldens"))?;
             println!(
                 "[gates] goldens moved: {} {DASH} numbers in goldens/QUANT.md, sheets in goldens/",
                 moved.len()
             );
             if !self.keep_goldens {
                 for rel in &moved {
-                    super::goldens::restore_from_head(&self.tree, rel);
+                    super::goldens::restore_from_snapshot(&tree, &before, rel)?;
                 }
             }
         }
-        let (wrong, note) =
-            super::goldens::core_link_check(&self.tree, &self.target, &groups, &self.p("goldens_core_link.txt"));
+        let (wrong, note) = super::goldens::core_link_check(
+            &self.tree,
+            &self.target,
+            &groups,
+            &self.p("goldens_core_link.txt"),
+        );
         println!("[gates] goldens: {note}");
         let bad = rc1 != 0 || rc2 != 0 || !wrong.is_empty();
         let verdict = if bad {
@@ -462,7 +540,11 @@ impl Gates {
             format!(
                 "{} moved: {}",
                 moved.len(),
-                moved.iter().map(|m| m.replace("engine/goldens/", "")).collect::<Vec<_>>().join(", ")
+                moved
+                    .iter()
+                    .map(|m| m.replace("engine/goldens/", ""))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             )
         };
         if !wrong.is_empty() {
@@ -494,20 +576,44 @@ impl Gates {
         env.insert("OUT".into(), self.p("sim").display().to_string());
         env.insert(
             "BASE".into(),
-            self.exp.get("motion_base").map(Tv::py_str).unwrap_or_default(),
+            self.exp
+                .get("motion_base")
+                .map(Tv::as_text)
+                .unwrap_or_default(),
         );
         let tree = self.tree.clone();
         let script = self.tree.join("scripts/sim_gates.sh").display().to_string();
-        let rc = self.sh(&script, &tree, Some(&env), &self.p("sim_gates.txt"), Lock::None)?;
+        let rc = self.sh(
+            &script,
+            &tree,
+            Some(&env),
+            &self.p("sim_gates.txt"),
+            Lock::None,
+        )?;
         let txt = read_lossy(&self.p("sim_gates.txt"));
         let rx = Regex::new(r"sim hash after (\d+) ticks: ([0-9a-f]{16})").unwrap();
-        let h: Vec<(String, String)> = rx.captures_iter(&txt).map(|c| (c[1].to_string(), c[2].to_string())).collect();
-        let got = |t: &str| h.iter().rev().find(|(k, _)| k == t).map(|(_, v)| v.clone()).unwrap_or("?".into());
+        let h: Vec<(String, String)> = rx
+            .captures_iter(&txt)
+            .map(|c| (c[1].to_string(), c[2].to_string()))
+            .collect();
+        let got = |t: &str| {
+            h.iter()
+                .rev()
+                .find(|(k, _)| k == t)
+                .map(|(_, v)| v.clone())
+                .unwrap_or("?".into())
+        };
         let e = self.exp.get("sim").cloned().unwrap_or_else(Tv::empty);
-        let eg = |k: &str| e.get(k).map(Tv::py_str).unwrap_or_default();
+        let eg = |k: &str| e.get(k).map(Tv::as_text).unwrap_or_default();
         let val = format!("walk {} aim {} 600 {}", got("407"), got("120"), got("600"));
-        let exp = format!("walk {} aim {} 600 {}", eg("walk"), eg("aim"), eg("hash600"));
-        let motion_ok = txt.contains("walk/motion.csv identical") && txt.contains("aim/motion.csv identical");
+        let exp = format!(
+            "walk {} aim {} 600 {}",
+            eg("walk"),
+            eg("aim"),
+            eg("hash600")
+        );
+        let motion_ok =
+            txt.contains("walk/motion.csv identical") && txt.contains("aim/motion.csv identical");
         let verdict = if val == exp && motion_ok && rc == 0 {
             "PASS"
         } else if h.is_empty() {
@@ -515,7 +621,11 @@ impl Gates {
         } else {
             "MOVED"
         };
-        let mv = if motion_ok { " motion identical" } else { " motion DIFFERS" };
+        let mv = if motion_ok {
+            " motion identical"
+        } else {
+            " motion DIFFERS"
+        };
         self.row(
             "sim",
             "scripts/sim_gates.sh (BASE=motion_base)",
@@ -528,7 +638,7 @@ impl Gates {
         let cmd = format!("{}/release/game --sim-hash 100", self.target.display());
         let rc2 = self.sh(&cmd, &eng, None, &self.p("sim_hash_100.txt"), Lock::None)?;
         let text = read_lossy(&self.p("sim_hash_100.txt"));
-        let v = crate::util::py_splitlines(super::policy::strip(&text))
+        let v = crate::util::split_lines_all(super::policy::strip(&text))
             .last()
             .map(|l| super::policy::strip(l).to_string())
             .unwrap_or_else(|| "?".into());
@@ -578,7 +688,14 @@ impl Gates {
             _ => "FAIL",
         };
         let value = summary.unwrap_or_else(|| "no round summary (see rounds.log)".into());
-        self.row("rounds", &cmd, rc, &value, "all round hashes match", verdict);
+        self.row(
+            "rounds",
+            &cmd,
+            rc,
+            &value,
+            "all round hashes match",
+            verdict,
+        );
         Ok(())
     }
 
@@ -594,21 +711,50 @@ impl Gates {
         let eng = self.engine();
         let env = self.env.clone();
         let o1 = self.p(&format!("{name}_1.txt"));
-        let mut rcs = vec![self.exec.run_split(&format!("{ex}{cmd}"), &eng, &env, &o1, &self.p(&format!("{name}_1.err")))?];
+        let mut rcs = vec![self.exec.run_split(
+            &format!("{ex}{cmd}"),
+            &eng,
+            &env,
+            &o1,
+            &self.p(&format!("{name}_1.err")),
+        )?];
         let base = same(&o1, baseline);
         if rcs[0] == 0 && base {
-            self.row(name, cmd, 0, "vs baseline identical (single run)", "vs baseline identical", "PASS");
+            self.row(
+                name,
+                cmd,
+                0,
+                "vs baseline identical (single run)",
+                "vs baseline identical",
+                "PASS",
+            );
             return Ok(Some(true));
         }
         let o2 = self.p(&format!("{name}_2.txt"));
         if rcs[0] == 0 {
-            rcs.push(self.exec.run_split(&format!("{ex}{cmd}"), &eng, &env, &o2, &self.p(&format!("{name}_2.err")))?);
+            rcs.push(self.exec.run_split(
+                &format!("{ex}{cmd}"),
+                &eng,
+                &env,
+                &o2,
+                &self.p(&format!("{name}_2.err")),
+            )?);
         }
         let pair = rcs.len() == 2 && same(&o1, &o2);
         let rc = *rcs.iter().max().unwrap();
         let verdict = if rc != 0 || !pair { "FAIL" } else { "MOVED" };
-        let val = format!("pair {}; vs baseline DIFFERS", if pair { "identical" } else { "DIFFERS" });
-        self.row(name, &format!("{cmd} \u{d7}2"), rc, &val, "vs baseline identical", verdict);
+        let val = format!(
+            "pair {}; vs baseline DIFFERS",
+            if pair { "identical" } else { "DIFFERS" }
+        );
+        self.row(
+            name,
+            &format!("{cmd} \u{d7}2"),
+            rc,
+            &val,
+            "vs baseline identical",
+            verdict,
+        );
         Ok(Some(base))
     }
 
@@ -619,17 +765,23 @@ impl Gates {
             let old = read_lossy(&bl);
             let new = read_lossy(&self.p("sweep_1.txt"));
             let key = |l: &str| l.split_whitespace().next().unwrap_or("").to_string();
-            let om: std::collections::HashMap<String, String> = crate::util::py_splitlines(&old)
+            let om: std::collections::HashMap<String, String> = crate::util::split_lines_all(&old)
                 .into_iter()
                 .filter(|l| !super::policy::strip(l).is_empty())
                 .map(|l| (key(l), l.to_string()))
                 .collect();
-            let moved: Vec<&str> = crate::util::py_splitlines(&new)
+            let moved: Vec<&str> = crate::util::split_lines_all(&new)
                 .into_iter()
-                .filter(|l| !super::policy::strip(l).is_empty() && om.get(&key(l)).map(String::as_str) != Some(*l))
+                .filter(|l| {
+                    !super::policy::strip(l).is_empty()
+                        && om.get(&key(l)).map(String::as_str) != Some(*l)
+                })
                 .collect();
             std::fs::write(self.p("sweep_moved_rows.txt"), moved.join("\n") + "\n")?;
-            println!("[gates] sweep rows that moved: {} (sweep_moved_rows.txt)", moved.len());
+            println!(
+                "[gates] sweep rows that moved: {} (sweep_moved_rows.txt)",
+                moved.len()
+            );
         }
         // A sweep byte-identical to main's moved no bot: skip the fidelity run
         // unless `fidelity` itself was asked for.
@@ -666,7 +818,8 @@ impl Gates {
     pub fn g_leak(&mut self) -> Result<()> {
         self.g_ordnance()?;
         if self.leak_plan == "auto" {
-            let (run_it, why) = plan::plan_leak(&self.tree, &self.repo, &self.base, &self.leak_mark);
+            let (run_it, why) =
+                plan::plan_leak(&self.tree, &self.repo, &self.base, &self.leak_mark);
             if !run_it {
                 self.row(
                     "leak",
@@ -694,26 +847,43 @@ impl Gates {
             );
             return Ok(());
         }
-        self.env.insert("LEAK_ACCEPTED".into(), ratchet.display().to_string());
+        self.env
+            .insert("LEAK_ACCEPTED".into(), ratchet.display().to_string());
         let bl = self.baseline("leak_main_1.txt");
         let r = self.pair("leak", "leak_census", &bl);
         self.env.remove("LEAK_ACCEPTED");
         r?;
         let l1 = self.p("leak_1.txt");
-        let text = std::fs::read(&l1).ok().map(|b| String::from_utf8_lossy(&b).into_owned());
+        let text = std::fs::read(&l1)
+            .ok()
+            .map(|b| String::from_utf8_lossy(&b).into_owned());
         let last_new0 = text
             .as_deref()
-            .map(|t| crate::util::py_splitlines(t).last().is_some_and(|l| l.contains("new 0")))
+            .map(|t| {
+                crate::util::split_lines_all(t)
+                    .last()
+                    .is_some_and(|l| l.contains("new 0"))
+            })
             .unwrap_or(true);
-        if self.rows.len() > n0 && self.rows[n0..].iter().all(|r| r.verdict != "FAIL") && last_new0 {
+        if self.rows.len() > n0 && self.rows[n0..].iter().all(|r| r.verdict != "FAIL") && last_new0
+        {
             plan::mark_full(&self.tree, &self.leak_mark);
         }
         if let Some(t) = text {
-            let foot: Vec<&str> = crate::util::py_splitlines(&t).into_iter().filter(|l| l.starts_with("leak:")).collect();
+            let foot: Vec<&str> = crate::util::split_lines_all(&t)
+                .into_iter()
+                .filter(|l| l.starts_with("leak:"))
+                .collect();
             let rx = Regex::new(r"new (\d+)").unwrap();
-            let n = foot.last().and_then(|f| rx.captures(f)).and_then(|m| m[1].parse::<i64>().ok());
+            let n = foot
+                .last()
+                .and_then(|f| rx.captures(f))
+                .and_then(|m| m[1].parse::<i64>().ok());
             if n != Some(0) {
-                let v = foot.last().map(|s| s.to_string()).unwrap_or_else(|| "no footer".into());
+                let v = foot
+                    .last()
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| "no footer".into());
                 self.row("leak_new", "leak_census footer", 0, &v, "new 0", "FAIL");
             }
         }
@@ -726,9 +896,16 @@ impl Gates {
             .get("ordnance")
             .and_then(|o| o.get("footer"))
             .filter(|v| v.truthy())
-            .map(Tv::py_str);
+            .map(Tv::as_text);
         let Some(want) = want else {
-            self.row("ordnance", "ordnance_census skipped", 0, "no [ordnance] footer in gates.toml", "", "PASS");
+            self.row(
+                "ordnance",
+                "ordnance_census skipped",
+                0,
+                "no [ordnance] footer in gates.toml",
+                "",
+                "PASS",
+            );
             return Ok(());
         };
         if self.build_release(&["ordnance_census"], "build")? != 0 {
@@ -737,9 +914,18 @@ impl Gates {
         let exe = format!("{}/release/examples/ordnance_census", self.target.display());
         let eng = self.engine();
         let env = self.env.clone();
-        let rc = self.exec.run_split(&exe, &eng, &env, &self.p("ordnance_1.txt"), &self.p("ordnance_1.err"))?;
+        let rc = self.exec.run_split(
+            &exe,
+            &eng,
+            &env,
+            &self.p("ordnance_1.txt"),
+            &self.p("ordnance_1.err"),
+        )?;
         let text = read_lossy(&self.p("ordnance_1.txt"));
-        let foot: Vec<&str> = crate::util::py_splitlines(&text).into_iter().filter(|l| l.starts_with("ordnance:")).collect();
+        let foot: Vec<&str> = crate::util::split_lines_all(&text)
+            .into_iter()
+            .filter(|l| l.starts_with("ordnance:"))
+            .collect();
         let mut got = foot
             .last()
             .map(|l| super::policy::strip(l).to_string())
@@ -748,7 +934,14 @@ impl Gates {
         if ok && got != want {
             got += " (counts moved from gates.toml's line, new 0)";
         }
-        self.row("ordnance", "ordnance_census", rc, &got, &want, if ok { "PASS" } else { "FAIL" });
+        self.row(
+            "ordnance",
+            "ordnance_census",
+            rc,
+            &got,
+            &want,
+            if ok { "PASS" } else { "FAIL" },
+        );
         Ok(())
     }
 
@@ -759,16 +952,35 @@ impl Gates {
         env.insert("OUT".into(), self.p("bake").display().to_string());
         // Build the tree's OWN bake first: a target seeded from main holds main's.
         let eng = self.engine();
-        if self.sh("cargo build --release -p bake", &eng, None, &self.p("build_bake.txt"), Lock::None)? != 0 {
-            self.row("bake", "cargo build --release -p bake", 1, &format!("FAILED {DASH} see build_bake.txt"), "", "FAIL");
+        if self.sh(
+            "cargo build --release -p bake",
+            &eng,
+            None,
+            &self.p("build_bake.txt"),
+            Lock::None,
+        )? != 0
+        {
+            self.row(
+                "bake",
+                "cargo build --release -p bake",
+                1,
+                &format!("FAILED {DASH} see build_bake.txt"),
+                "",
+                "FAIL",
+            );
             return Ok(());
         }
         if is_executable(&bake_bin) {
             env.insert("BAKE".into(), bake_bin.display().to_string());
         }
         // A diff in the bake code bakes every group, declared or not.
-        let full = !self.bake_groups.is_empty() && plan::touches_bake(&plan::changed_files(&self.tree, &self.base));
-        let grp = if full { String::new() } else { self.bake_groups.join(" ") };
+        let full = !self.bake_groups.is_empty()
+            && plan::touches_bake(&plan::changed_files(&self.tree, &self.base));
+        let grp = if full {
+            String::new()
+        } else {
+            self.bake_groups.join(" ")
+        };
         let tree = self.tree.clone();
         let rc = self.sh(
             &format!("{}/scripts/scratch_bake.sh {grp}", self.tree.display()),
@@ -780,14 +992,20 @@ impl Gates {
         let mut cenv = super::oracle_guard::process_env();
         cenv.insert("ROOT".into(), self.repo.display().to_string());
         let rc2 = self.sh(
-            &format!("{}/scripts/cmp_bake.sh {}", self.repo.display(), self.p("bake").display()),
+            &format!(
+                "{}/scripts/cmp_bake.sh {}",
+                self.repo.display(),
+                self.p("bake").display()
+            ),
             &tree,
             Some(&cenv),
             &self.p("cmp_bake.txt"),
             Lock::None,
         )?;
         let txt = read_lossy(&self.p("cmp_bake.txt"));
-        let counted = Regex::new(r"SAME=(\d+) DIFF=(\d+) ONLY_IN_A=(\d+) ONLY_IN_B=(\d+)").unwrap().is_match(&txt);
+        let counted = Regex::new(r"SAME=(\d+) DIFF=(\d+) ONLY_IN_A=(\d+) ONLY_IN_B=(\d+)")
+            .unwrap()
+            .is_match(&txt);
         if rc != 0 || !counted {
             self.row(
                 "bake",
@@ -799,14 +1017,30 @@ impl Gates {
             );
             return Ok(());
         }
-        let files = self.exp.get("bake").and_then(|b| b.get("files")).map(Tv::py_str).unwrap_or_default();
+        let files = self
+            .exp
+            .get("bake")
+            .and_then(|b| b.get("files"))
+            .map(Tv::as_text)
+            .unwrap_or_default();
         let (verdict, val, exp, stray) = plan::bake_verdict(&txt, &self.bake_groups, full, &files);
         if !stray.is_empty() {
             let body: String = stray.iter().map(|(f, g)| format!("{g}\t{f}\n")).collect();
             std::fs::write(self.p("bake_undeclared.txt"), body)?;
         }
-        let shown = if grp.is_empty() { "(all)".to_string() } else { grp };
-        self.row("bake", &format!("scratch_bake.sh {shown} + cmp_bake.sh"), rc, &val, &exp, &verdict);
+        let shown = if grp.is_empty() {
+            "(all)".to_string()
+        } else {
+            grp
+        };
+        self.row(
+            "bake",
+            &format!("scratch_bake.sh {shown} + cmp_bake.sh"),
+            rc,
+            &val,
+            &exp,
+            &verdict,
+        );
         Ok(())
     }
 
@@ -826,9 +1060,10 @@ impl Gates {
         );
         let eng = self.engine();
         let rc = self.sh(&cmd, &eng, None, &self.p("parity.txt"), Lock::None)?;
-        let j: Option<serde_json::Value> = std::fs::read_to_string(self.out.join("parity").join("parity.json"))
-            .ok()
-            .and_then(|t| serde_json::from_str(&t).ok());
+        let j: Option<serde_json::Value> =
+            std::fs::read_to_string(self.out.join("parity").join("parity.json"))
+                .ok()
+                .and_then(|t| serde_json::from_str(&t).ok());
         let exp = format!(
             "no map +0.5 past main{}",
             if self.parity_allow.is_empty() {
@@ -839,25 +1074,56 @@ impl Gates {
         );
         let label = "cargo xtask parity gate";
         if rc == 3 {
-            if let Some(j) = j.as_ref().filter(|j| j.get("status").and_then(|s| s.as_str()) == Some("no-baseline")) {
+            if let Some(j) = j
+                .as_ref()
+                .filter(|j| j.get("status").and_then(|s| s.as_str()) == Some("no-baseline"))
+            {
                 let t = j.get("tree").and_then(|v| v.as_f64()).unwrap_or(f64::NAN);
-                self.row("parity", label, 0, &format!("tree {t:.3}; main has no pose_render \u{2014} no baseline"), &exp, "PASS");
+                self.row(
+                    "parity",
+                    label,
+                    0,
+                    &format!("tree {t:.3}; main has no pose_render \u{2014} no baseline"),
+                    &exp,
+                    "PASS",
+                );
                 return Ok(());
             }
         }
         let j = match j.filter(super::json::truthy) {
             Some(j) if rc == 0 || rc == 1 => j,
             _ => {
-                self.row("parity", label, rc, &format!("FAILED {DASH} see parity.txt"), &exp, "FAIL");
+                self.row(
+                    "parity",
+                    label,
+                    rc,
+                    &format!("FAILED {DASH} see parity.txt"),
+                    &exp,
+                    "FAIL",
+                );
                 return Ok(());
             }
         };
-        let num = |v: &serde_json::Value, k: &str| v.get(k).and_then(|x| x.as_f64()).unwrap_or(f64::NAN);
-        let rows = j.get("rows").and_then(|r| r.as_array()).cloned().unwrap_or_default();
-        let name = |r: &serde_json::Value| r.get("map").map(|m| m.as_str().map(String::from).unwrap_or(m.to_string())).unwrap_or_default();
+        let num =
+            |v: &serde_json::Value, k: &str| v.get(k).and_then(|x| x.as_f64()).unwrap_or(f64::NAN);
+        let rows = j
+            .get("rows")
+            .and_then(|r| r.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let name = |r: &serde_json::Value| {
+            r.get("map")
+                .map(|m| m.as_str().map(String::from).unwrap_or(m.to_string()))
+                .unwrap_or_default()
+        };
         let past: Vec<String> = rows
             .iter()
-            .filter(|r| matches!(r.get("verdict").and_then(|v| v.as_str()), Some("FAIL" | "ALLOWED")))
+            .filter(|r| {
+                matches!(
+                    r.get("verdict").and_then(|v| v.as_str()),
+                    Some("FAIL" | "ALLOWED")
+                )
+            })
             .map(|r| format!("{} {:+.2}", name(r), num(r, "delta")))
             .collect();
         let better: Vec<String> = rows
@@ -865,7 +1131,11 @@ impl Gates {
             .filter(|r| num(r, "delta") < -0.5)
             .map(|r| format!("{} {:+.2}", name(r), num(r, "delta")))
             .collect();
-        let mut val = format!("mean block error {:.3} (main {:.3})", num(&j, "tree"), num(&j, "main"));
+        let mut val = format!(
+            "mean block error {:.3} (main {:.3})",
+            num(&j, "tree"),
+            num(&j, "main")
+        );
         if !past.is_empty() {
             val += &format!("; rose: {}", past.join(", "));
         }
@@ -894,22 +1164,43 @@ impl Gates {
         let ch = match super::oracle_guard::changed_by_class(&self.tree, &self.base) {
             Ok(c) => c,
             Err(e) => {
-                self.row("protect", &cmd, 1, &e, "successful protected-path comparison", "FAIL");
+                self.row(
+                    "protect",
+                    &cmd,
+                    1,
+                    &e,
+                    "successful protected-path comparison",
+                    "FAIL",
+                );
                 return Ok(());
             }
         };
         let tree = self.tree.clone();
         let (cid, ok) = (self.hooks.card_declares)(&tree);
         if ch.is_empty() {
-            self.row("protect", &cmd, 0, "no protected path changed", "none changed", "PASS");
+            self.row(
+                "protect",
+                &cmd,
+                0,
+                "no protected path changed",
+                "none changed",
+                "PASS",
+            );
             return Ok(());
         }
         let undecl: Vec<&String> = ch.keys().filter(|k| !ok.contains(*k)).collect();
         let lst: Vec<String> = ch
             .iter()
             .map(|(k, v)| {
-                let more = if v.len() > 3 { format!(" +{}", v.len() - 3) } else { String::new() };
-                format!("{k}: {}{more}", v.iter().take(3).cloned().collect::<Vec<_>>().join(", "))
+                let more = if v.len() > 3 {
+                    format!(" +{}", v.len() - 3)
+                } else {
+                    String::new()
+                };
+                format!(
+                    "{k}: {}{more}",
+                    v.iter().take(3).cloned().collect::<Vec<_>>().join(", ")
+                )
             })
             .collect();
         let lst = lst.join("; ");
@@ -946,7 +1237,13 @@ impl Gates {
         // In process: the tree's map checked by this binary's size-report.
         let mut buf = Vec::new();
         let rc = if !self.tree.join("engine/crates").is_dir() {
-            buf.extend_from_slice(format!("size_report: no engine/crates under {}\n", self.tree.display()).as_bytes());
+            buf.extend_from_slice(
+                format!(
+                    "size_report: no engine/crates under {}\n",
+                    self.tree.display()
+                )
+                .as_bytes(),
+            );
             2
         } else {
             match crate::size_report::report(&self.tree, true, false, &mut buf) {
@@ -958,8 +1255,19 @@ impl Gates {
             }
         };
         std::fs::write(self.p("size_report.txt"), &buf)?;
-        let value = if rc == 0 { "ok".to_string() } else { format!("FAILED {DASH} see size_report.txt") };
-        self.row("map", "cargo xtask size-report --check-map", rc, &value, "ok", if rc == 0 { "PASS" } else { "FAIL" });
+        let value = if rc == 0 {
+            "ok".to_string()
+        } else {
+            format!("FAILED {DASH} see size_report.txt")
+        };
+        self.row(
+            "map",
+            "cargo xtask size-report --check-map",
+            rc,
+            &value,
+            "ok",
+            if rc == 0 { "PASS" } else { "FAIL" },
+        );
         Ok(())
     }
 
@@ -990,15 +1298,18 @@ impl Gates {
                 l.join("\n")
             ),
         )?;
-        let rows = super::json::J::Arr(self.rows.iter().map(Row::to_json).collect());
-        std::fs::write(self.p("results.json"), rows.dumps(Some(1), false))?;
+        let rows_text =
+            crate::json::to_string(&self.rows, crate::json::Style::indent(1).allow_nan())?;
+        std::fs::write(self.p("results.json"), rows_text)?;
         println!("{}", l.join("\n"));
         Ok(())
     }
 }
 
 fn is_executable(p: &Path) -> bool {
-    let Ok(m) = std::fs::metadata(p) else { return false };
+    let Ok(m) = std::fs::metadata(p) else {
+        return false;
+    };
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -1011,7 +1322,9 @@ fn is_executable(p: &Path) -> bool {
 }
 
 /// Python sum() of JSON numbers: an int unless a float is among them.
-fn num_sum<'a>(items: impl Iterator<Item = &'a serde_json::Value>) -> std::result::Result<String, String> {
+fn num_sum<'a>(
+    items: impl Iterator<Item = &'a serde_json::Value>,
+) -> std::result::Result<String, String> {
     let (mut i, mut f, mut any_f) = (0i64, Vec::new(), false);
     for v in items {
         match v {
@@ -1025,7 +1338,7 @@ fn num_sum<'a>(items: impl Iterator<Item = &'a serde_json::Value>) -> std::resul
         }
     }
     Ok(if any_f {
-        crate::fidelity::py_float(crate::fidelity::py_sum(std::iter::once(i as f64).chain(f)))
+        crate::json::num::float_repr(crate::json::num::fsum(std::iter::once(i as f64).chain(f)))
     } else {
         i.to_string()
     })
@@ -1033,7 +1346,9 @@ fn num_sum<'a>(items: impl Iterator<Item = &'a serde_json::Value>) -> std::resul
 
 /// (value, clean) from a validated alignment receipt; Err where the Python
 /// read failed on a malformed one.
-pub fn alignment_summary(report: &serde_json::Value) -> std::result::Result<(String, bool), String> {
+pub fn alignment_summary(
+    report: &serde_json::Value,
+) -> std::result::Result<(String, bool), String> {
     let maps = report
         .get("maps")
         .ok_or("'maps'")?
@@ -1045,11 +1360,29 @@ pub fn alignment_summary(report: &serde_json::Value) -> std::result::Result<(Str
     for row in maps {
         let counts = row.get("counts").ok_or("'counts'")?;
         let counts = counts.as_object().ok_or("counts is not a dict")?;
-        offenders.push(counts.get("offender").cloned().unwrap_or(serde_json::Value::from(0)));
-        missing.push(counts.get("unmeasured").cloned().unwrap_or(serde_json::Value::from(0)));
-        extras.push(row.get("extra_source_placements").ok_or("'extra_source_placements'")?.clone());
+        offenders.push(
+            counts
+                .get("offender")
+                .cloned()
+                .unwrap_or(serde_json::Value::from(0)),
+        );
+        missing.push(
+            counts
+                .get("unmeasured")
+                .cloned()
+                .unwrap_or(serde_json::Value::from(0)),
+        );
+        extras.push(
+            row.get("extra_source_placements")
+                .ok_or("'extra_source_placements'")?
+                .clone(),
+        );
     }
-    let (o, m, e) = (num_sum(offenders.iter())?, num_sum(missing.iter())?, num_sum(extras.iter())?);
+    let (o, m, e) = (
+        num_sum(offenders.iter())?,
+        num_sum(missing.iter())?,
+        num_sum(extras.iter())?,
+    );
     let mut incomplete = 0;
     for row in maps {
         for name in ["terrain", "attachment"] {
@@ -1063,7 +1396,9 @@ pub fn alignment_summary(report: &serde_json::Value) -> std::result::Result<(Str
             incomplete += usize::from(!complete || !pass);
         }
     }
-    let err = maps.iter().any(|r| r.get("error").is_some_and(super::json::truthy));
+    let err = maps
+        .iter()
+        .any(|r| r.get("error").is_some_and(super::json::truthy));
     let zero = |s: &str| s == "0" || s == "0.0" || s == "-0.0";
     let clean = zero(&o) && zero(&m) && zero(&e) && incomplete == 0 && !err;
     Ok((
@@ -1074,3 +1409,7 @@ pub fn alignment_summary(report: &serde_json::Value) -> std::result::Result<(Str
         clean,
     ))
 }
+
+#[cfg(test)]
+#[path = "groups_tests.rs"]
+mod tests;

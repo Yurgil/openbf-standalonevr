@@ -5,6 +5,8 @@
 //! validating dependencies/conflicts, and surfacing startup failures) and the
 //! `game` runtime (with `--features runtime` enabled).
 
+pub mod digest;
+pub mod look;
 pub mod mods;
 pub mod profile;
 pub mod registry;
@@ -165,6 +167,12 @@ pub fn bundled_vr_manifest(vr_compiled: bool) -> ExtensionManifest {
         order_sensitive: false,
         legacy_addon_id: None,
     }
+}
+
+/// Parses the game's --list-extensions stdout, as the launcher reads it.
+/// Any other text on stdout makes it fail, so diagnostics go to stderr.
+pub fn parse_list_output(stdout: &str) -> Option<Vec<ExtensionManifest>> {
+    ron::from_str(stdout).ok()
 }
 
 /// Default bundled extension catalog (used as fallback when probing the game binary is unavailable).

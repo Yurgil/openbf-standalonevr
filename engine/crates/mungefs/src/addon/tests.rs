@@ -70,17 +70,32 @@ fn a_bare_side_and_fpm_folder_is_a_replacement_candidate_set() {
     fs::create_dir_all(inner.join("side")).unwrap();
     fs::create_dir_all(inner.join("fpm/imp")).unwrap();
     fs::write(inner.join("Readme.txt"), "copy side and fpm into _lvl_pc").unwrap();
-    fs::write(inner.join("side/imp.lvl"), [b'u', b'c', b'f', b'b', 0, 0, 0, 0]).unwrap();
-    fs::write(inner.join("fpm/imp/impoff.lvl"), [b'u', b'c', b'f', b'b', 0, 0, 0, 0]).unwrap();
+    fs::write(
+        inner.join("side/imp.lvl"),
+        [b'u', b'c', b'f', b'b', 0, 0, 0, 0],
+    )
+    .unwrap();
+    fs::write(
+        inner.join("fpm/imp/impoff.lvl"),
+        [b'u', b'c', b'f', b'b', 0, 0, 0, 0],
+    )
+    .unwrap();
     let res = inspect_addon_dir(&dir);
     assert!(res.content_root.is_none());
     assert_eq!(res.kind, AddonKind::LegacyAssetPack);
     assert!(res.compatibility != AddonCompatibility::Invalid(String::new()));
-    let mut rels: Vec<&str> = res.stock_override_lvls.iter().map(|o| o.rel_path.as_str()).collect();
+    let mut rels: Vec<&str> = res
+        .stock_override_lvls
+        .iter()
+        .map(|o| o.rel_path.as_str())
+        .collect();
     rels.sort();
     assert_eq!(
         rels,
-        ["Some Sides 1.0/fpm/imp/impoff.lvl", "Some Sides 1.0/side/imp.lvl"]
+        [
+            "Some Sides 1.0/fpm/imp/impoff.lvl",
+            "Some Sides 1.0/side/imp.lvl"
+        ]
     );
     let _ = fs::remove_dir_all(&dir);
 }
@@ -118,33 +133,6 @@ fn detects_single_wrapper_layout_and_core_locl() {
         .iter()
         .any(|o| o.rel_path.ends_with("TST/tst.lvl")));
     let _ = fs::remove_dir_all(&dir);
-}
-
-#[test]
-fn real_abr_inspection_when_present() {
-    // `OPENBF_ABR_ADDON` names a local copy of the ABR addon (`GameData/addon/ABR`).
-    let Some(abr) = std::env::var_os("OPENBF_ABR_ADDON") else {
-        return;
-    };
-    let abr = Path::new(&abr);
-    if !abr.is_dir() {
-        return;
-    }
-    let res = inspect_addon_dir(abr);
-    assert_eq!(res.kind, AddonKind::LegacyMapAddon);
-    assert_eq!(res.legacy_addon_id.as_deref(), Some("ABR"));
-    assert_eq!(res.display_name, "Abregado-Rae: Venezia");
-    assert_eq!(res.author.as_deref(), Some("Bobfinkl"));
-    let names: Vec<&str> = res
-        .missions
-        .iter()
-        .map(|m| m.script_name.as_str())
-        .collect();
-    assert_eq!(names, ["abrg_con", "abrc_con", "abrg_ctf", "abrc_ctf"]);
-    assert!(res.missions.iter().all(|m| m.supported));
-    assert!(res.stock_override_lvls.is_empty());
-    assert!(res.unused_lvls.iter().any(|u| u.ends_with("kas2.lvl")));
-    assert!(res.unused_lvls.iter().any(|u| u.ends_with("tat2.lvl")));
 }
 
 #[test]
@@ -291,23 +279,23 @@ fn discovers_custom_eras_overrides_and_custom_team_names() {
         ("custom_vong_icon", None),                  // 14
     ];
     let addme_insns = vec![
-        op_abx(5, 0, 0),            // R0 = sp_missionselect_listbox_contents
-        op_abc(10, 1, 0, 0),        // R1 = {} (entry)
-        op_abc(9, 1, K + 1, K + 2), // R1.mapluafile = "TST%s_%s"
-        op_abc(9, 1, K + 3, K + 4), // R1.era_g = 1
-        op_abc(9, 1, K + 5, K + 4), // R1.mode_con_g = 1
-        op_abc(9, 1, K + 6, K + 4), // R1.era_y = 1
-        op_abc(9, 1, K + 7, K + 4), // R1.mode_con_y = 1
-        op_abc(9, 1, K + 8, K + 4), // R1.era_k = 1
-        op_abc(9, 1, K + 9, K + 4), // R1.mode_con_k = 1
-        op_abc(10, 2, 0, 0),        // R2 = {} (change)
-        op_abc(10, 3, 0, 0),        // R3 = {} (change.era_y)
+        op_abx(5, 0, 0),              // R0 = sp_missionselect_listbox_contents
+        op_abc(10, 1, 0, 0),          // R1 = {} (entry)
+        op_abc(9, 1, K + 1, K + 2),   // R1.mapluafile = "TST%s_%s"
+        op_abc(9, 1, K + 3, K + 4),   // R1.era_g = 1
+        op_abc(9, 1, K + 5, K + 4),   // R1.mode_con_g = 1
+        op_abc(9, 1, K + 6, K + 4),   // R1.era_y = 1
+        op_abc(9, 1, K + 7, K + 4),   // R1.mode_con_y = 1
+        op_abc(9, 1, K + 8, K + 4),   // R1.era_k = 1
+        op_abc(9, 1, K + 9, K + 4),   // R1.mode_con_k = 1
+        op_abc(10, 2, 0, 0),          // R2 = {} (change)
+        op_abc(10, 3, 0, 0),          // R3 = {} (change.era_y)
         op_abc(9, 3, K + 11, K + 12), // R3.name = "Vong War"
         op_abc(9, 3, K + 13, K + 14), // R3.icon2 = "custom_vong_icon"
-        op_abc(9, 2, K + 6, 3),     // R2.era_y = R3
-        op_abc(9, 1, K + 10, 2),    // R1.change = R2
-        op_abc(9, 0, K + 4, 1),     // R0[1] = R1
-        op_abc(27, 0, 1, 0),        // RETURN
+        op_abc(9, 2, K + 6, 3),       // R2.era_y = R3
+        op_abc(9, 1, K + 10, 2),      // R1.change = R2
+        op_abc(9, 0, K + 4, 1),       // R0[1] = R1
+        op_abc(27, 0, 1, 0),          // RETURN
     ];
     let addme_bytes = lua_ucfb(&[("addme", lua50_chunk(&addme_consts, &addme_insns))]);
 
@@ -334,11 +322,11 @@ fn discovers_custom_eras_overrides_and_custom_team_names() {
         let mut insns = Vec::new();
         if custom_teams {
             insns.push(op_abc(2, 0, 1, 0)); // R0 = true
-            insns.push(op_abx(7, 0, 7));    // SupportsCustomEraTeams = true
-            insns.push(op_abx(1, 0, 9));    // R0 = "New Republic"
-            insns.push(op_abx(7, 0, 8));    // CustomEraTeam1 = R0
-            insns.push(op_abx(1, 0, 11));   // R0 = "Yuuzhan Vong"
-            insns.push(op_abx(7, 0, 10));   // CustomEraTeam2 = R0
+            insns.push(op_abx(7, 0, 7)); // SupportsCustomEraTeams = true
+            insns.push(op_abx(1, 0, 9)); // R0 = "New Republic"
+            insns.push(op_abx(7, 0, 8)); // CustomEraTeam1 = R0
+            insns.push(op_abx(1, 0, 11)); // R0 = "Yuuzhan Vong"
+            insns.push(op_abx(7, 0, 10)); // CustomEraTeam2 = R0
         }
         // ReadDataFile("dc:TST\\tst.lvl")
         insns.push(op_abx(5, 0, 0));
@@ -368,10 +356,20 @@ fn discovers_custom_eras_overrides_and_custom_team_names() {
     fs::create_dir_all(dir.join("data/_LVL_PC/TST")).unwrap();
     fs::write(dir.join("addme.script"), &addme_bytes).unwrap();
     fs::write(dir.join("data/_LVL_PC/mission.lvl"), &mission_lvl).unwrap();
-    fs::write(dir.join("data/_LVL_PC/TST/tst.lvl"), b"ucfb\x00\x00\x00\x00").unwrap();
+    fs::write(
+        dir.join("data/_LVL_PC/TST/tst.lvl"),
+        b"ucfb\x00\x00\x00\x00",
+    )
+    .unwrap();
 
     let insp = inspect_addon_dir(&dir);
-    assert_eq!(insp.missions.len(), 3, "errors={:?} warnings={:?}", insp.errors, insp.warnings);
+    assert_eq!(
+        insp.missions.len(),
+        3,
+        "errors={:?} warnings={:?}",
+        insp.errors,
+        insp.warnings
+    );
     let by_name = |n: &str| insp.missions.iter().find(|m| m.script_name == n).unwrap();
     assert_eq!(by_name("tstg_con").era, "gcw");
     assert_eq!(by_name("tsty_con").era, "y");
@@ -464,7 +462,11 @@ fn game_folder_resolves_non_dc_custom_side_lvls_for_addon_missions() {
     fs::create_dir_all(dir.join("GameData/DATA/_LVL_PC/SIDE")).unwrap();
     fs::write(addon.join("addme.script"), &addme_bytes).unwrap();
     fs::write(addon.join("data/_LVL_PC/mission.lvl"), &mission_lvl).unwrap();
-    fs::write(addon.join("data/_LVL_PC/TST/tst.lvl"), b"ucfb\x00\x00\x00\x00").unwrap();
+    fs::write(
+        addon.join("data/_LVL_PC/TST/tst.lvl"),
+        b"ucfb\x00\x00\x00\x00",
+    )
+    .unwrap();
     fs::write(
         dir.join("GameData/DATA/_LVL_PC/SIDE/rvs.lvl"),
         b"ucfb\x00\x00\x00\x00",
@@ -524,7 +526,11 @@ fn inspect_stock_map_mod(name: &str, scripts: &[(&str, Vec<u8>)]) -> AddonInspec
     fs::write(dir.join("addme.script"), lua_ucfb(&[])).unwrap();
     fs::write(dir.join("data/_LVL_PC/mission.lvl"), lua_ucfb(scripts)).unwrap();
     for lvl in ["sky.lvl", "obj.lvl"] {
-        fs::write(dir.join("data/_LVL_PC/TST").join(lvl), b"ucfb\x00\x00\x00\x00").unwrap();
+        fs::write(
+            dir.join("data/_LVL_PC/TST").join(lvl),
+            b"ucfb\x00\x00\x00\x00",
+        )
+        .unwrap();
     }
     // A string table and a sound bank: no part of a world.
     for (lvl, tag) in [("text.lvl", b"Locl"), ("bank.lvl", b"snd_")] {
@@ -643,12 +649,154 @@ fn modes_added_to_a_stock_entry_join_that_maps_menu_row() {
         Some("x")
     );
     assert_eq!(
-        parsed.stock_row_scripts.get("cor1x_con").map(String::as_str),
+        parsed
+            .stock_row_scripts
+            .get("cor1x_con")
+            .map(String::as_str),
         Some("cor1")
     );
     // The stock entries it left alone add nothing.
     assert_eq!(parsed.registered_scripts.len(), 1);
     assert!(parsed.legacy_ids.is_empty());
+}
+
+/// A pack that lists missions only another mod carries says so; one that has
+/// any mission of its own, or replaces stock files, does not.
+#[test]
+fn a_menu_with_no_mission_of_its_own_names_another_mod() {
+    const K: u32 = 250;
+    // sp_missionselect_listbox_contents[1] = { mapluafile = "URA%s_%s", era_c = 1, mode_con_c = 1 }
+    let addme = lua50_chunk(
+        &[
+            ("sp_missionselect_listbox_contents", None), // 0
+            ("mapluafile", None),                        // 1
+            ("URA%s_%s", None),                          // 2
+            ("era_c", None),                             // 3
+            ("", Some(1.0)),                             // 4
+            ("mode_con_c", None),                        // 5
+        ],
+        &[
+            op_abx(5, 0, 0),
+            op_abc(10, 1, 0, 0),
+            op_abc(9, 1, K + 1, K + 2),
+            op_abc(9, 1, K + 3, K + 4),
+            op_abc(9, 1, K + 5, K + 4),
+            op_abc(9, 0, K + 4, 1),
+            op_abc(27, 0, 1, 0),
+        ],
+    );
+    let addme = lua_ucfb(&[("addme", addme)]);
+    let world = || reading_script(&[("dc:URA\\sky.lvl", "ura_conquest")]);
+    let warned = |name: &str, addme: Option<&[u8]>, scripts: &[(&str, Vec<u8>)]| {
+        let dir = make_temp_dir(name);
+        let pc = dir.join("data/_LVL_PC");
+        fs::create_dir_all(&pc).unwrap();
+        if let Some(addme) = addme {
+            fs::write(dir.join("addme.script"), addme).unwrap();
+        }
+        fs::write(pc.join("mission.lvl"), lua_ucfb(scripts)).unwrap();
+        fs::write(pc.join("stray.lvl"), b"ucfb\x00\x00\x00\x00").unwrap();
+        let inspection = inspect_addon_dir(&dir);
+        let _ = fs::remove_dir_all(&dir);
+        inspection
+            .warnings
+            .into_iter()
+            .find(|w| w.contains("another mod"))
+    };
+    let said = warned("ura_missing", Some(&addme), &[]).expect("a warning");
+    assert!(said.contains("menu lists urac_con, but"), "{said}");
+    assert_eq!(
+        warned("ura_whole", Some(&addme), &[("URAc_con", world())]),
+        None
+    );
+    assert_eq!(warned("ura_replaces", None, &[]), None);
+
+    // More than three are counted, and the game's own missions are not listed.
+    let mut menu = AddmeSummary::default();
+    for (script, era) in [
+        ("a_con", "x"),
+        ("b_con", "cw"),
+        ("c_con", "gcw"),
+        ("d_con", "x"),
+        ("cor1c_con", "cw"),
+    ] {
+        menu.script_eras.insert(script.into(), era.into());
+    }
+    menu.stock_row_scripts
+        .insert("cor1c_con".into(), "cor1".into());
+    let mut pack = inspect_addon_dir(Path::new("/nonexistent"));
+    pack.errors.clear();
+    pack.foreign_scripts = foreign_scripts(&menu);
+    warn_missions_elsewhere(&mut pack);
+    let said = pack.warnings.pop().unwrap();
+    assert!(said.contains("a_con, b_con, c_con and 1 more,"), "{said}");
+    menu.script_eras.retain(|script, _| script == "cor1c_con");
+    pack.foreign_scripts = foreign_scripts(&menu);
+    warn_missions_elsewhere(&mut pack);
+    assert!(pack.warnings.is_empty());
+}
+
+/// In a game folder the add-ons are one pack: a menu entry whose mission a
+/// sibling carries, or that the folder's own files may carry, is not missing.
+#[test]
+fn a_game_folders_addons_carry_each_others_missions() {
+    const K: u32 = 250;
+    // sp_missionselect_listbox_contents[1] = { mapluafile = "URA%s_%s", era_c = 1, mode_con_c = 1 }
+    let addme = lua50_chunk(
+        &[
+            ("sp_missionselect_listbox_contents", None), // 0
+            ("mapluafile", None),                        // 1
+            ("URA%s_%s", None),                          // 2
+            ("era_c", None),                             // 3
+            ("", Some(1.0)),                             // 4
+            ("mode_con_c", None),                        // 5
+        ],
+        &[
+            op_abx(5, 0, 0),
+            op_abc(10, 1, 0, 0),
+            op_abc(9, 1, K + 1, K + 2),
+            op_abc(9, 1, K + 3, K + 4),
+            op_abc(9, 1, K + 5, K + 4),
+            op_abc(9, 0, K + 4, 1),
+            op_abc(27, 0, 1, 0),
+        ],
+    );
+    let addme = lua_ucfb(&[("addme", addme)]);
+    let plain = lua_ucfb(&[("addme", lua50_chunk(&[], &[op_abc(27, 0, 1, 0)]))]);
+    let missions = lua_ucfb(&[(
+        "URAc_con",
+        reading_script(&[("dc:URA\\sky.lvl", "ura_conquest")]),
+    )]);
+    // Files of the folder besides the add-on with the menu.
+    let warned = |name: &str, files: &[(&str, &[u8])]| {
+        let dir = make_temp_dir(name);
+        for (rel, bytes) in [("addon/MENU/addme.script", &addme[..])]
+            .iter()
+            .chain(files)
+        {
+            let path = dir.join("GameData").join(rel);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
+        }
+        let inspection = inspect_addon_dir(&dir);
+        let _ = fs::remove_dir_all(&dir);
+        inspection
+            .warnings
+            .iter()
+            .any(|w| w.contains("another mod"))
+    };
+    assert!(warned("ura_folder_alone", &[]));
+    assert!(!warned(
+        "ura_folder_sibling",
+        &[
+            ("addon/MAP/addme.script", &plain),
+            ("addon/MAP/data/_LVL_PC/mission.lvl", &missions),
+        ],
+    ));
+    assert!(!warned(
+        "ura_folder_replaces",
+        &[("data/_LVL_PC/mission.lvl", &missions)],
+    ));
 }
 
 /// The header walk answers as the whole-file `content_chunks` read did.
@@ -704,4 +852,55 @@ fn worldless_header_walk_matches_content_chunks() {
             worldless_headers(std::io::Cursor::new(bytes), bytes.len() as u64).unwrap_or(false);
         assert_eq!(walked, by_content(bytes), "case {at}");
     }
+}
+
+/// One folder nested past the depth limit costs only what is inside it: the
+/// folders beside it are still read, and one warning says so.
+#[test]
+fn a_very_deep_folder_does_not_hide_the_rest_of_the_mod() {
+    let dir = make_temp_dir("deep");
+    fs::create_dir_all(dir.join("side")).unwrap();
+    fs::write(dir.join("side/imp.lvl"), b"ucfb\0\0\0\0").unwrap();
+    // Read before `side`.
+    let deep = dir.join(format!("zz{}", "/d".repeat(14)));
+    fs::create_dir_all(&deep).unwrap();
+    fs::write(deep.join("lost.lvl"), b"ucfb\0\0\0\0").unwrap();
+    let res = inspect_addon_dir(&dir);
+    let _ = fs::remove_dir_all(&dir);
+    let rels: Vec<&str> = res.lvl_files.iter().map(|(rel, _)| rel.as_str()).collect();
+    assert_eq!(rels, ["side/imp.lvl"]);
+    let cut = |w: &&String| w.contains("were not read");
+    assert_eq!(
+        res.warnings.iter().filter(cut).count(),
+        1,
+        "{:?}",
+        res.warnings
+    );
+}
+
+/// A mod with more files than the scan reads says so; a plain one does not.
+#[test]
+fn a_cut_scan_is_told_once() {
+    let dir = make_temp_dir("many");
+    fs::create_dir_all(dir.join("side")).unwrap();
+    fs::write(dir.join("side/imp.lvl"), b"ucfb\0\0\0\0").unwrap();
+    let cut = |w: &&String| w.contains("were not read");
+    let res = inspect_addon_dir(&dir);
+    assert_eq!(
+        res.warnings.iter().filter(cut).count(),
+        0,
+        "{:?}",
+        res.warnings
+    );
+    for i in 0..MAX_WALK_ENTRIES {
+        fs::write(dir.join(format!("side/{i}.txt")), b"").unwrap();
+    }
+    let res = inspect_addon_dir(&dir);
+    let _ = fs::remove_dir_all(&dir);
+    assert_eq!(
+        res.warnings.iter().filter(cut).count(),
+        1,
+        "{:?}",
+        res.warnings
+    );
 }

@@ -301,6 +301,24 @@ pub fn launch_game(
     Ok(())
 }
 
+/// [`launch_game`], and why it failed, if it did. The reason is also saved
+/// for the banner the launcher shows at its next start.
+pub fn launch_or_report(
+    paths: &LauncherPaths,
+    config: &LauncherConfig,
+    force_desktop: bool,
+    ext_profile: &extensions::profile::ExtensionProfile,
+) -> Option<String> {
+    let error = launch_game(paths, config, force_desktop, ext_profile).err()?;
+    let why = format!("{error:#}");
+    let report =
+        extensions::profile::StartupErrorReport::new("launcher", "OpenBF", why.as_str(), "", false);
+    if let Err(e) = report.save(&paths.startup_error_path()) {
+        eprintln!("launcher: {e:#}");
+    }
+    Some(why)
+}
+
 /// True for a console line that reports a failure (shown red, and preferred
 /// as the failure summary).
 pub(crate) fn is_error_line(line: &str) -> bool {
@@ -359,7 +377,9 @@ mod tests {
         );
         assert_eq!(
             vr_envs
-                .get(std::ffi::OsStr::new(extensions::profile::LAUNCHED_BY_LAUNCHER_ENV))
+                .get(std::ffi::OsStr::new(
+                    extensions::profile::LAUNCHED_BY_LAUNCHER_ENV
+                ))
                 .and_then(|v| v.as_deref()),
             Some(std::ffi::OsStr::new("1"))
         );
@@ -371,12 +391,45 @@ mod tests {
             .get_envs()
             .map(|(k, v)| (k.to_os_string(), v.map(|val| val.to_os_string())))
             .collect();
+        // Only Windows has DirectX 12; elsewhere the choice is dropped.
         assert_eq!(
-            desktop_envs
-                .get(std::ffi::OsStr::new("WGPU_BACKEND"))
-                .and_then(|v| v.as_deref()),
-            Some(std::ffi::OsStr::new("dx12"))
+            desktop_envs.get(std::ffi::OsStr::new("WGPU_BACKEND")),
+            Some(&cfg!(target_os = "windows").then(|| "dx12".into()))
         );
+    }
+
+    /// A game file that cannot start is told now and at the next start.
+    #[test]
+    fn a_game_that_cannot_start_is_reported() {
+        use extensions::profile::{ExtensionProfile, StartupErrorReport};
+        let dir = std::env::temp_dir().join(format!("openbf_launch_report_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let paths = LauncherPaths::from_exe(&dir.join("openbf-launcher"), None);
+        std::fs::create_dir_all(paths.game_out.parent().unwrap()).unwrap();
+        // A built game whose file is no program and may not be run.
+        let stub = dir.join("stub");
+        std::fs::write(&stub, b"not a program").unwrap();
+        let entry = ("assets_baked/a".to_owned(), stub.clone());
+        pak::write_pack(&stub, &paths.game_out, &[entry]).unwrap();
+        // macOS hands a file it cannot read as a program to the shell, so
+        // only a file that may not be run fails to start on every system.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::Permissions::from_mode(0o644);
+            std::fs::set_permissions(&paths.game_out, mode).unwrap();
+        }
+        assert!(paths.is_game_ready());
+        let config = LauncherConfig::default();
+        let profile = ExtensionProfile::default();
+        // One launch: a second can fail for another reason (file still busy).
+        let told = launch_or_report(&paths, &config, false, &profile).expect("blocked");
+        let report = StartupErrorReport::load(&paths.startup_error_path());
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(told.starts_with("launching "), "{told}");
+        let report = report.expect("kept for the next start");
+        assert_eq!(report.summary, told);
+        assert!(!report.can_retry_desktop);
     }
 
     #[cfg(unix)]
@@ -432,14 +485,21 @@ mod tests {
         let pid_file = dir.join("grandchild.pid");
         let mut cmd = Command::new("sh");
         cmd.arg("-c")
-            .arg(format!("sleep 30 & echo $! > '{}'; wait", pid_file.display()))
+            .arg(format!(
+                "sleep 30 & echo $! > '{}'; wait",
+                pid_file.display()
+            ))
             .process_group(0);
         let child = cmd.spawn().expect("spawn sh");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
         while !pid_file.is_file() && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        let gpid: i32 = std::fs::read_to_string(&pid_file).unwrap().trim().parse().unwrap();
+        let gpid: i32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
         let children: pipeline::ActiveChildren = Arc::new(Mutex::new(vec![(1, child)]));
         let handle = BuildHandle {
             progress: Arc::new(Mutex::new(BuildProgress::default())),

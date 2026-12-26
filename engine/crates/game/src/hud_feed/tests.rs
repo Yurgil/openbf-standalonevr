@@ -8,6 +8,31 @@ mod item_layer_tests;
 use super::*;
 
 #[test]
+#[ignore = "requires the stock BF2 HUD bake"]
+fn stock_bordered_box_draws_the_campaign_hint() {
+    let assets = crate::assets::baked_root();
+    let mut view = HudView::load(&assets, wgpu::TextureFormat::Rgba8Unorm, None).unwrap();
+    let popup = ui::hud::HudPopup::Hint("Test hint".into());
+    let model = HudModel {
+        popup: Some(popup.clone()),
+        ..Default::default()
+    };
+    view.update_campaign_popup(&model, &popup, 0.1, [1280, 720]);
+    let hint = view
+        .hud
+        .find("player1HintPopupText.myText")
+        .expect("the stock BorderedBox must retain its hint text child");
+    assert_eq!(view.hud.elems[hint].text, "Test hint");
+    assert!(
+        view.boxes.iter().any(|&(element, [x0, y0, x1, y1])| {
+            element == hint && x0 >= 0.0 && y0 >= 0.0 && x1 <= 1280.0 && y1 <= 720.0
+        }),
+        "the hint text must have visible geometry inside the popup viewport, got {:?}",
+        view.boxes,
+    );
+}
+
+#[test]
 #[ignore = "requires GPU and tutorial bake"]
 fn tutorial_followup_campaign_map_renders() {
     let root = crate::assets::baked_root();
@@ -345,7 +370,12 @@ fn profile_picker_renders_native_menu_pages() {
             .unwrap();
             let (rgba, w, h) = r.capture_rgba().unwrap();
             assert!(
-                rgba.as_chunks::<4>().0.iter().filter(|p| p[0] > 120).count() > 700,
+                rgba.as_chunks::<4>()
+                    .0
+                    .iter()
+                    .filter(|p| p[0] > 120)
+                    .count()
+                    > 700,
                 "{label} was blank"
             );
             if let Some(dir) = &out {

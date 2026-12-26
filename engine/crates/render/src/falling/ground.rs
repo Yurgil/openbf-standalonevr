@@ -10,6 +10,37 @@ pub struct LeafActor {
     pub height: f32,
 }
 
+/// The actors that can kick one of `leaves` where they are now, in order: a
+/// large battle has hundreds, and few stand among the hundred leaves.
+pub(super) fn kickers(actors: &[LeafActor], leaves: &[FallingLeaf]) -> Vec<LeafActor> {
+    let (mut lo, mut hi) = (Vec3::INFINITY, Vec3::NEG_INFINITY);
+    for leaf in leaves {
+        lo = lo.min(leaf.pos);
+        hi = hi.max(leaf.pos);
+    }
+    // A leaf without a position meets every actor, as `stir` compares.
+    let bounded = leaves.iter().all(|l| l.pos.is_finite());
+    let mut out = Vec::new();
+    for actor in actors {
+        let reach = actor.radius + 1.0;
+        let (at, v) = (actor.pos, actor.velocity);
+        let usable = at.is_finite()
+            && v.is_finite()
+            && actor.radius.is_finite()
+            && actor.radius + 0.17 > 0.0
+            && actor.height.is_finite()
+            && Vec3::new(v.x, 0.0, v.z).length_squared() > 0.01;
+        let outside = at.x + reach < lo.x
+            || at.x - reach > hi.x
+            || at.z + reach < lo.z
+            || at.z - reach > hi.z;
+        if usable && !(bounded && outside) {
+            out.push(*actor);
+        }
+    }
+    out
+}
+
 impl FallingLeaf {
     pub(super) fn kick(&mut self, velocity: Vec3) {
         self.impulse += velocity * 0.9 + Vec3::Y * (velocity.length() * 0.4);
@@ -28,26 +59,19 @@ impl FallingLeaf {
         self.impulse *= (1.0 - 2.0 * dt).max(0.0);
     }
 
+    /// Take a kick from each of `actors` ([`kickers`]) newly touching it.
     pub(super) fn stir(&mut self, actors: &[LeafActor]) {
         let mut contacts = Vec::new();
         for actor in actors {
             let radius = actor.radius + 0.17;
             let delta = self.pos - actor.pos;
-            if !actor.pos.is_finite()
-                || !actor.velocity.is_finite()
-                || !radius.is_finite()
-                || radius <= 0.0
-                || !actor.height.is_finite()
-                || delta.y < -0.25
+            if delta.y < -0.25
                 || delta.y > actor.height + 0.25
                 || delta.x * delta.x + delta.z * delta.z > radius * radius
             {
                 continue;
             }
             let velocity = Vec3::new(actor.velocity.x, 0.0, actor.velocity.z);
-            if velocity.length_squared() <= 0.01 {
-                continue;
-            }
             contacts.push(actor.id);
             if !self.contacts.contains(&actor.id) {
                 self.kick(velocity.normalize() * 2.0);
@@ -197,6 +221,72 @@ mod tests {
         assert!(leaf.impulse.abs_diff_eq(first * 2.0, 1e-6));
     }
 
+    /// Leaves take the same kicks from the actors [`kickers`] keeps as from
+    /// a test of every actor, broken ones and a leaf without a position too.
+    #[test]
+    fn the_kept_actors_kick_as_all_of_them_would() {
+        let mut state = FallingState {
+            rng: 11,
+            ..Default::default()
+        };
+        let (mut kicked, mut dropped) = (0, 0);
+        for round in 0..60 {
+            let mut leaves = vec![super::super::tests::sample(); 12];
+            for leaf in &mut leaves {
+                leaf.pos = Vec3::new(state.unit(), state.unit() * 0.5, state.unit()) * 6.0;
+            }
+            if round % 10 == 9 {
+                leaves[3].pos.x = f32::NAN;
+            }
+            let mut actors: Vec<LeafActor> = (0..40)
+                .map(|id| LeafActor {
+                    id,
+                    pos: Vec3::new(state.unit(), 0.0, state.unit()) * 30.0
+                        - Vec3::new(9.0, 0.0, 9.0),
+                    velocity: Vec3::new(state.unit() - 0.5, 1.0, state.unit() - 0.5) * 0.5,
+                    radius: state.unit() * 3.0 - 0.3,
+                    height: state.unit() * 3.0,
+                })
+                .collect();
+            actors[5].pos.z = f32::NAN;
+            actors[6].velocity.x = f32::INFINITY;
+            actors[7].radius = f32::INFINITY;
+            actors[8].height = f32::NAN;
+            let kept = kickers(&actors, &leaves);
+            dropped += actors.len() - kept.len();
+            for leaf in &leaves {
+                let mut contacts = Vec::new();
+                let mut whole = leaf.clone();
+                for a in &actors {
+                    let radius = a.radius + 0.17;
+                    let d = leaf.pos - a.pos;
+                    let flat = Vec3::new(a.velocity.x, 0.0, a.velocity.z);
+                    let broken = !a.pos.is_finite()
+                        || !a.velocity.is_finite()
+                        || !radius.is_finite()
+                        || !a.height.is_finite();
+                    let apart = d.y < -0.25
+                        || d.y > a.height + 0.25
+                        || d.x * d.x + d.z * d.z > radius * radius;
+                    if broken || radius <= 0.0 || apart || flat.length_squared() <= 0.01 {
+                        continue;
+                    }
+                    contacts.push(a.id);
+                    whole.kick(flat.normalize() * 2.0);
+                }
+                kicked += contacts.len();
+                let mut quick = leaf.clone();
+                quick.stir(&kept);
+                assert_eq!(quick.contacts, contacts);
+                assert_eq!(quick.impulse, whole.impulse);
+            }
+        }
+        assert!(
+            kicked > 50 && dropped > 500,
+            "{kicked} kicks, {dropped} dropped"
+        );
+    }
+
     #[test]
     fn soldier_and_vehicle_footprints_only_move_decorations() {
         let mut state = FallingState {
@@ -241,54 +331,6 @@ mod tests {
             assert_eq!(state.leaves[0].impulse, impulse);
             assert_eq!(state.actors[0].pos, Vec3::new(0.0, 0.0, -3.0));
             assert_eq!(state.actors[0].velocity, Vec3::X * 3.0);
-        }
-    }
-
-    #[test]
-    fn ground_impulse_matches_the_live_ps2_step() {
-        #[derive(serde::Deserialize)]
-        struct Frame {
-            matrix: [[f32; 4]; 4],
-            phase: f32,
-            impulse: [f32; 4],
-            drift: [f32; 4],
-            floor: f32,
-        }
-        let root = std::path::Path::new(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../artifacts/lead_tmp/leaff/full-reference"
-        ));
-        let (Ok(before), Ok(after)) = (
-            std::fs::read(root.join("ground-before.json")),
-            std::fs::read(root.join("ground-after.json")),
-        ) else {
-            eprintln!("SKIP: local PS2 ground-leaf samples are absent");
-            return;
-        };
-        let before: Frame = serde_json::from_slice(&before).unwrap();
-        let after: Frame = serde_json::from_slice(&after).unwrap();
-        let mut leaf = super::super::tests::sample();
-        leaf.pos = Vec3::from_slice(&before.matrix[3]);
-        leaf.rotation = Quat::from_mat4(&glam::Mat4::from_cols_array_2d(&before.matrix));
-        leaf.phase = before.phase;
-        leaf.grounded = true;
-        leaf.impulse = Vec3::from_slice(&before.impulse);
-        leaf.drift = Vec3::from_slice(&before.drift);
-        let dt = after.phase - before.phase;
-        assert!(dt > 0.0 && dt < 0.05);
-        leaf.step(dt);
-        leaf.pos.y = after.floor + 0.1;
-        assert!(leaf
-            .pos
-            .abs_diff_eq(Vec3::from_slice(&after.matrix[3]), 0.00004));
-        assert!(leaf
-            .impulse
-            .abs_diff_eq(Vec3::from_slice(&after.impulse), 0.00001));
-        let axes = glam::Mat3::from_quat(leaf.rotation);
-        for (index, row) in after.matrix.iter().enumerate().take(3) {
-            assert!(axes
-                .col(index)
-                .abs_diff_eq(Vec3::from_slice(row), 0.0003));
         }
     }
 }

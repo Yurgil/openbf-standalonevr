@@ -327,6 +327,7 @@ fn gc_shared_renderer_shots() {
             rumble_strength: 1.0,
             input_icons_label: "Auto",
             player_name: "Pilot".into(),
+            player_name_editable: true,
             ..Default::default()
         };
         s.options("02_shell_options_game", &m, &model);
@@ -426,7 +427,10 @@ fn gc_shared_renderer_shots() {
     let home = m.galactic.selected_body;
     let build = (0..m.galactic.bodies.len()).find(|&i| {
         m.galactic.selected_body = i;
-        matches!(m.galactic.map_accept(), ui::shell_ps2::galactic::MapAccept::Build { .. })
+        matches!(
+            m.galactic.map_accept(),
+            ui::shell_ps2::galactic::MapAccept::Build { .. }
+        )
     });
     match build {
         Some(i) => {
@@ -439,8 +443,18 @@ fn gc_shared_renderer_shots() {
     m.galactic.selected_body = home;
     if let Some(fleet) = m.galactic.current_body().filter(|b| b.has_own_fleet) {
         let body_id = Some(fleet.id.clone());
-        command(&mut session, &mut m, &save_dir, GcUiCommand::PickFleet { body_id });
-        match m.galactic.bodies.iter().position(|b| b.can_move_here && b.kind != "Star") {
+        command(
+            &mut session,
+            &mut m,
+            &save_dir,
+            GcUiCommand::PickFleet { body_id },
+        );
+        match m
+            .galactic
+            .bodies
+            .iter()
+            .position(|b| b.can_move_here && b.kind != "Star")
+        {
             Some(i) => {
                 let id = m.galactic.bodies[i].id.clone();
                 command(&mut session, &mut m, &save_dir, GcUiCommand::SelectBody(id));
@@ -457,7 +471,12 @@ fn gc_shared_renderer_shots() {
             }
             None => missing.push("13i_gc_galaxy_move (no reachable planet)".into()),
         }
-        command(&mut session, &mut m, &save_dir, GcUiCommand::PickFleet { body_id: None });
+        command(
+            &mut session,
+            &mut m,
+            &save_dir,
+            GcUiCommand::PickFleet { body_id: None },
+        );
     }
     m.galactic.selected_body = home;
 
@@ -510,6 +529,8 @@ fn gc_shared_renderer_shots() {
         // description in any table.
         ("14e_gc_body_hoth", Some("hot".to_owned())),
         ("14f_gc_body_bespin", Some("bes".to_owned())),
+        // Lit as Card Pick lights it (18b): the cards' lights stay on them.
+        ("14g_gc_body_death_star", Some("dea".to_owned())),
     ] {
         let Some(body) = body else {
             missing.push(format!("{name} (no such body)"));
@@ -636,6 +657,16 @@ fn gc_shared_renderer_shots() {
     }
     if picked {
         s.gc("18_gc_card_pick", &mut m, &session);
+        // The same pick framed on the Death Star: its globe sits centred,
+        // right behind the card, which must still draw over it.
+        let keep = m.galactic.selected_body;
+        if let Some(i) = m.galactic.bodies.iter().position(|b| b.id == "dea") {
+            m.galactic.selected_body = i;
+            s.gc("18b_gc_card_pick_death_star", &mut m, &session);
+            m.galactic.selected_body = keep;
+        } else {
+            missing.push("18b: no Death Star in the galaxy".into());
+        }
         let side = m.galactic.card_pick_side;
         let card = m.galactic.card_pick_choices.first().map(|c| c.id.clone());
         let res = command(

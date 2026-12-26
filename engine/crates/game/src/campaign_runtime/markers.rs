@@ -67,7 +67,19 @@ impl CampaignRuntime {
                     }
                 }
                 MarkTarget::Class(c) => {
+                    // The holocron runner shares jed_master_03 with a boss,
+                    // but only BOS can advance the final kill counter.
+                    let boss_team = if self.w.knightfall() && c == "jed_master_03" {
+                        crate::campaign_bindings::sim_team(&self.interp.global("BOS"))
+                    } else {
+                        None
+                    };
                     for o in self.w.objects_of_class(sim, c) {
+                        if let (Some(team), Ud::Unit(i, _)) = (boss_team, o) {
+                            if sim.units[i as usize].team != team {
+                                continue;
+                            }
+                        }
                         if let Some(p) = self.w.obj_pos(sim, o) {
                             push(p + lift);
                         }

@@ -20,7 +20,7 @@ Headset testing used Quest 3 with PC game data from Star Wars: Battlefront (2004
 ### Multiplayer on Quest
 
 - **Split-screen.** Unavailable in the current Quest build. Flat and Stereo both show only one player's view, even when casting to another screen.
-- **LAN multiplayer.** The engine supports LAN, but this remains untested on Quest. The Android manifest currently lacks the [socket permission](https://developer.android.com/reference/android/Manifest.permission#INTERNET) needed for LAN. Peers need matching data and builds from the same commit. This branch uses protocol v14. The earlier 0.4.14 (19) APK uses v13 and cannot join a v14 session. Tracked infantry and spatial combat input are available in offline play.
+- **LAN multiplayer.** The engine supports LAN, but this remains untested on Quest. The Android manifest currently lacks the [socket permission](https://developer.android.com/reference/android/Manifest.permission#INTERNET) needed for LAN. Peers need matching data and builds from the same commit. The engine now uses protocol v15. The public 0.4.14 (19) beta used v14. Tracked infantry and spatial combat input are available in offline play.
 - **Online multiplayer.** Internet multiplayer is currently unavailable in the Quest beta.
 
 ### Prepare PC data and install
@@ -32,10 +32,10 @@ Use the same source revision for the app and data. For a build from this branch,
 (cd engine && cargo xtask pack --bake-only --game-files "$BF1" --game-files "$BF2")
 ```
 
-Enable developer mode, connect the Quest by USB, accept USB debugging and confirm it appears in `adb devices`. For a local build, use the [build output](#build-the-arm64-apk) in the install command. The example filename refers to the earlier test APK. Install your app and copy its matching baked directories to the app's external storage.
+Enable developer mode, connect the Quest by USB, accept USB debugging and confirm it appears in `adb devices`. For a local build, use the [build output](#build-the-arm64-apk) in the install command. Install your app and copy its matching baked directories to the app's external storage.
 
 ```sh
-adb install "/path/to/openbf-vr-0.4.14.19-beta.apk"
+adb install "/path/to/openbf-vr-0.4.15.20-beta.apk"
 dst=/sdcard/Android/data/org.openbf.quest/files
 adb shell mkdir -p "$dst"
 adb push engine/assets_baked engine/missions "$dst/"
@@ -45,13 +45,126 @@ You can also copy an `openbf.pak` containing both directories to the same locati
 
 ### Touch controls
 
-- **Menu and pause.** Use the left stick, A to confirm and B to go back. Point with the right Touch and press its trigger to select. Menu opens pause.
-- **Infantry.** Use the left stick to move and the right stick to turn. The triggers fire primary and secondary weapons. A jumps, X reloads and Y interacts. Hold the left grip near a supported weapon's foregrip for a two-handed hold.
-- **Squad orders.** Hold the left thumbrest and move the right stick up for Move Out, down for Hold Position, left for Cancel Order or right for Follow Me. When driving ground vehicles, left orders the squad to get out and right orders them to board. Lift your thumb off the left thumbrest and return the right stick to neutral before turning or steering again.
-- **Battle map and zoom.** Hold the right thumbrest and hold Y to show the map until Y is released. Double-press Y within 300 ms with the thumbrest held to toggle the map. Press the right stick (R3) to toggle zoom, including in Stereo.
-- **Vehicles.** Use the sticks to drive and aim, the triggers to fire, the right grip to change seats and Y to exit. On forward-flying starfighters, Classic maps yaw/pitch to the left stick and roll/throttle to the right. RC Mode 2 maps yaw/throttle to the left and roll/pitch to the right.
+These are the default bindings for Meta Quest Touch controllers. **L3** and **R3** mean clicking the left and right sticks. A **thumbrest** is the small touch-sensitive pad beside each stick. **Grip** is the side button under your middle finger.
 
-For stereo first person, choose **Options → Graphics Options → Stereo View → Stereo** and **Viewpoint → 1st Person**.
+#### Menus and pause
+
+| Control | Action |
+| --- | --- |
+| Left stick | Navigate menus |
+| A | Confirm |
+| B | Go back |
+| Point with the right controller and press the right trigger | Select the item under the pointer |
+| Menu on the left controller | Pause the battle |
+
+#### Infantry
+
+| Control | Action |
+| --- | --- |
+| Left stick | Move |
+| Right stick | Turn |
+| L3 while moving forward | Sprint |
+| R3 | Toggle zoom, including in stereo |
+| Right trigger | Fire the primary weapon |
+| Left trigger | Use the secondary weapon |
+| Right Grip | Cycle primary weapons |
+| Left Grip away from the foregrip | Cycle secondary weapons |
+| Hold Left Grip near the foregrip | Steady a supported weapon with both hands |
+| A | Jump |
+| B while stationary | Crouch or stand up |
+| X | Reload |
+| Y | Interact or enter a vehicle |
+
+#### Button combinations
+
+Keep your thumb on the indicated thumbrest while pressing the other button.
+
+| Combination | Action |
+| --- | --- |
+| Left thumbrest + R3 | Switch between first and third person |
+| Right thumbrest + X | Hide or show the HUD |
+| Right thumbrest + hold Y | Show the battle map while held |
+| Right thumbrest + double-tap Y within 0.3 seconds | Pin the battle map open or close it |
+| Hold the left thumbrest for 0.3 seconds, then press A | Accept a hero offer |
+| Hold the left thumbrest for 0.3 seconds, then press B | Decline a hero offer |
+
+When a hero offer appears, lift your thumb from the left thumbrest first. Keep A and B released until the hold is complete.
+
+| Infantry combination | Action |
+| --- | --- |
+| Push the left stick fully forward or sideways and press B | Roll |
+| Double-tap B within one second while stationary | Go prone where supported |
+| Press A to jump, then press A again in the air | Activate the jetpack if equipped |
+
+#### Squad orders
+
+Touch the **left thumbrest** and move the **right stick** in the direction shown.
+
+| Right stick | On foot | Driving a ground vehicle |
+| --- | --- | --- |
+| ↑ Up | Move Out | — |
+| ↓ Down | Hold Position | — |
+| ← Left | Cancel Order | Order squad to get out |
+| → Right | Follow Me | Order squad to board |
+
+Lift your thumb off the thumbrest and let the right stick return to center to resume turning or steering.
+
+#### Vehicles and turrets
+
+| Control | Action |
+| --- | --- |
+| Left stick | Drive a ground vehicle |
+| Right stick | Steer or aim the turret |
+| Right trigger | Fire the primary weapon |
+| Left trigger | Fire the secondary weapon |
+| L3 | Boost where supported |
+| Right Grip | Change seats |
+| Y | Exit the vehicle or turret |
+
+**Space transports in Battlefront II.** Select a friendly transport with a free passenger seat on the spawn map. You can board it in flight and press **Right Grip** to take over from an AI pilot. Once it lands, troops can still spawn outside.
+
+#### Starfighters
+
+For forward-flying starfighters, the two layouts swap the vertical stick controls.
+
+| Layout | Left stick ↔ | Left stick ↕ | Right stick ↔ | Right stick ↕ |
+| --- | --- | --- | --- | --- |
+| Classic | Yaw | Pitch | Roll | Throttle |
+| RC Mode 2 | Yaw | Throttle | Roll | Pitch |
+
+| Control | Action |
+| --- | --- |
+| A | In Battlefront II, take off or land in a valid landing area |
+| B, then steer left or right | Perform a side roll |
+| Double-tap B, then steer | Reverse direction in a supported Battlefront II starfighter |
+
+### VR Options
+
+Open **Options → VR Options** from the main menu or the pause screen.
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| Stereo View | Off | Enable separate views for each eye and head tracking in battle |
+| Immersive Weapons | On | Add weapon weight, recoil and grip-dependent spread in solo first-person stereo play |
+| Low Power Resolution | Off | Reduce the stereo world resolution while keeping the HUD at full resolution. Available in stereo |
+| VR HUD Layout | — | Move and resize individual HUD elements during a battle |
+
+#### Two-handed aiming
+
+Enable **Stereo View** and select **Options → Graphics Options → Viewpoint → 1st Person**. Aim with the right controller. Bring your left hand to the front of the gun, then squeeze and hold **Left Grip**. Release it to aim one-handed again.
+
+Bracing a rifle steadies it and reduces recoil. Recoil follows the angle of the barrel while the camera follows your head. Turn **Immersive Weapons** off for direct tracking. See the [Quest weapon guide](docs/quest-android.md#weapon-handling-on-quest-3) for details.
+
+#### HUD layout editor
+
+Open **Pause → Options → VR Options → VR HUD Layout** during a battle.
+
+| Control | Action |
+| --- | --- |
+| Left stick ↑ / ↓ | Select a row |
+| Left stick ← / → | Choose a HUD element or adjust its position or size |
+| A | Activate the selected option |
+| B | Finish editing |
 
 ### Build the ARM64 APK
 
@@ -96,6 +209,19 @@ security prompt, is in [docs/install.md](docs/install.md).
 
 See [docs/playing.md](docs/playing.md) for controls, mods and texture packs,
 and [docs/lan.md](docs/lan.md) for LAN games.
+
+## Graphics settings
+
+The game has four graphics settings: Low, Medium, High and Ultra.
+
+- **Medium** is mostly the original game's look.
+- **Low** is lighter, for old or slow computers.
+- **High** and **Ultra** are not finished. They add modern lighting and
+  effects, and they have known visible bugs, such as colors that are off on
+  some maps. Later versions will fix these.
+
+**These settings will change.** High and Ultra will be reworked in later
+versions of the game, so they will not look the way they do today.
 
 ## Known limits
 

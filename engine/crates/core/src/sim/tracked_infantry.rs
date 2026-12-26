@@ -66,6 +66,9 @@ pub struct TrackedInfantry {
     pub weapons: [Option<TrackedWeapon>; 2],
     /// Left wrist in the primary weapon's model space during a two-handed grip.
     pub support_wrist: Option<Mat4>,
+    /// Local angular dispersion per trigger in thousandths of a degree. Zero
+    /// keeps the authored spread. Never part of a network pad or weapon state.
+    pub extra_spread_mdeg: [u16; 2],
     pub trigger_enabled: [bool; 2],
 }
 
@@ -244,6 +247,7 @@ mod tests {
             eye_offsets: None,
             weapons: [Some(weapon), Some(throw_hand)],
             support_wrist: None,
+            extra_spread_mdeg: [0; 2],
             trigger_enabled: [true; 2],
         };
         (sim, unit, input)
@@ -251,6 +255,36 @@ mod tests {
 
     fn pad(actions: u32) -> PadState {
         PadState { buttons: actions | buttons::FIRST_PERSON, ..PadState::default() }
+    }
+
+    #[test]
+    fn tracked_spread_only_widens_the_selected_ray_and_reuses_the_seeded_draws() {
+        for rules in [GroundRules::Bf1, GroundRules::Bf2] {
+            let fire = |extra_spread_mdeg, first: bool| {
+                let (mut sim, unit, mut input) = battle(rules);
+                input.extra_spread_mdeg = extra_spread_mdeg;
+                sim.tracked_infantry = Some(input);
+                let mut pressed = pad(buttons::FIRE);
+                if !first {
+                    pressed.buttons &= !buttons::FIRST_PERSON;
+                }
+                sim.step(&[pressed]);
+                let (origin, dir) = sim.events.iter().find_map(|event| match *event {
+                    Event::Shot { unit: owner, origin, dir, .. } if owner == unit => Some((origin, dir)),
+                    _ => None,
+                }).unwrap();
+                let state = &sim.unit(unit).unwrap().weapon;
+                (origin, dir, state.clip, state.spread, sim.lcg.clone().step())
+            };
+            let stock = fire([0, 0], true);
+            let wider = fire([2000, 0], true);
+            assert_eq!(stock, fire([0, 2000], true));
+            assert_eq!(wider, fire([2000, 0], true));
+            assert_eq!(wider.0, stock.0);
+            assert!(wider.1.distance(stock.1) > 1e-4);
+            assert_eq!((wider.2, wider.3, wider.4), (stock.2, stock.3, stock.4));
+            assert_eq!(fire([0, 0], false), fire([2000, 2000], false));
+        }
     }
 
     #[test]

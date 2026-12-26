@@ -85,6 +85,10 @@ pub(super) fn persist_host(
         MenuAction::SetNetworkMeter(on) => profile.settings.network_meter = on,
         MenuAction::SetAutoQuality(on) => profile.settings.auto_quality = on,
         MenuAction::SetQuestStereo(on) => profile.settings.quest_stereo = on,
+        MenuAction::SetQuestWeaponMotion(on) => profile.settings.quest_weapon_motion = on,
+        MenuAction::ToggleLowPowerResolution => {
+            profile.settings.low_power_resolution = !profile.settings.low_power_resolution
+        }
         MenuAction::ToggleTerrainLod => {
             profile.settings.terrain_lod = !profile.settings.terrain_lod
         }

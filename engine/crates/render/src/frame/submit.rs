@@ -1,4 +1,6 @@
 //! Frame validation, buffer upload and ordered render passes.
+use super::bindings::SceneBindings;
+use super::bloom_gather;
 use super::{
     blend_order, continue_pass, create_instance_buffer, create_palette_buffer,
     display_view_allowed, draw_key, draw_key_layer, draw_mesh, iface_dir, mark, may_move,
@@ -7,6 +9,8 @@ use super::{
 };
 use crate::frustum;
 use crate::mesh::{self, GpuMesh, Instance};
+use crate::pixel_lights::put_back;
+use crate::ssao::fields;
 use crate::{
     Camera, DrawCmd, DrawLayer, DrawOrder, Globals, LightPath, RenderError, Renderer,
     SkinnedDrawCmd, Target, MAX_JOINTS, PALETTE_STRIDE,
@@ -68,9 +72,8 @@ impl Renderer {
             skinned,
             clear,
             overlay,
-            None,
+            super::SceneTarget::Window,
             true,
-            None,
         )
     }
 
@@ -101,9 +104,8 @@ impl Renderer {
             skinned,
             clear,
             overlay,
-            Some(target),
+            super::SceneTarget::Offscreen(target),
             true,
-            None,
         )
     }
 
@@ -135,16 +137,14 @@ impl Renderer {
             skinned,
             clear,
             overlay,
-            None,
+            super::SceneTarget::Split(slot),
             true,
-            Some(slot),
         )
     }
 
-    /// One view: into `external` when given, else the renderer's own target, or the `slot`
-    /// rectangle of the window when given (a split view, [`Renderer::render_view`]).
+    /// Record the world and its final output in one submission per view.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn render_scene(
+    pub(crate) fn draw_scene(
         &mut self,
         camera: &Camera,
         projection: ViewProjection,
@@ -152,12 +152,21 @@ impl Renderer {
         skinned: &[SkinnedDrawCmd],
         clear: [f64; 4],
         overlay: Option<OverlayFn<'_>>,
-        external: Option<&FrameTarget>,
+        target: super::SceneTarget<'_>,
         clear_shadows: bool,
-        slot: Option<ViewSlot>,
     ) -> Result<(), RenderError> {
-        let slot = slot.filter(|_| external.is_none());
+        use super::SceneTarget;
+        let (external, slot, eye_output) = match target {
+            SceneTarget::Window => (None, None, None),
+            SceneTarget::Offscreen(t) => (Some(t), None, None),
+            SceneTarget::Split(slot) => (None, Some(slot), None),
+            SceneTarget::Eye(eye) => (Some(eye.target), None, Some(eye)),
+        };
+        let stereo_eye = eye_output.as_ref().map(|eye| eye.index);
         let first = slot.is_none_or(|s| s.first);
+        if first {
+            self.age_msaa();
+        }
         let size = match (external, slot) {
             (Some(target), _) => target.size().into(),
             (None, Some(s)) => (s.rect[2], s.rect[3]),
@@ -202,6 +211,14 @@ impl Renderer {
         }
 
         let ab = self.frame_ab;
+        // The world target's format: Rgba16Float in an HDR frame (`hdr.rs`).
+        let world_format = self.world.key.color;
+        // It holds display values there; an sRGB target encodes the clear itself.
+        let sky_clear = clear;
+        let clear = match self.world.key.hdr {
+            true => crate::tonemap::encode_clear(clear),
+            false => clear,
+        };
         let (frame_width, frame_height) = size;
         // The world's own size (`world_scale`); the projection keeps the frame's shape.
         let (width, height) = crate::world_scale::scaled(
@@ -300,7 +317,7 @@ impl Renderer {
             character_ambient_on: f32::from(u8::from(self.lighting.character_ambient.is_some())),
             iface_dir: iface_dir(camera).to_array(),
             _pad11: 0.0,
-            iface_view_proj: iface_view_proj.to_cols_array_2d(),
+            iface_view_proj: crate::draw::iface_depth_squeeze(iface_view_proj).to_cols_array_2d(),
             eye_axes: glam::Mat4::from_mat3(glam::Mat3::from_mat4(camera.view()).transpose())
                 .to_cols_array_2d(),
         };
@@ -389,6 +406,8 @@ impl Renderer {
                 .is_none_or(|l| crate::look::scaled_switch(l, draw_k).drawn(eye))
         };
         let mut shadow_casters = Vec::new();
+        let sun_on = sun_direction.filter(|_| use_sun_shadow);
+        let mut far = self.plan_cascades(first, eye, sun_on, globals.material_time, shadow_cell);
         let light_frustum = self
             .sun_shadow
             .as_ref()
@@ -425,9 +444,11 @@ impl Renderer {
                     && matches!(d.layer, DrawLayer::Opaque | DrawLayer::Mask)
                     && crate::character_shadow::rigid_caster(d, &self.meshes).is_none()
                     && (self.cull || shows(d))
-                    && visible(d, b, light_frustum)
                 {
-                    shadow_casters.push(i);
+                    if visible(d, b, light_frustum) {
+                        shadow_casters.push(i);
+                    }
+                    far.offer(i, |f| visible(d, b, f));
                 }
             }
             if self.cull {
@@ -458,7 +479,7 @@ impl Renderer {
             &sorts,
         );
         let shadow_before = (use_sun_shadow
-            && (!shadow_casters.is_empty() || !self.shadows.is_empty()))
+            && (!shadow_casters.is_empty() || far.on() || !self.shadows.is_empty()))
         .then(|| {
             // Keep rigid character parts (held weapons and live cloth) with
             // the skinned body, out of the scenery's shadow composite.
@@ -501,6 +522,25 @@ impl Renderer {
                 region_bottom: [0.0; 4],
             })
             .collect();
+        // Keep sky slot numbering and the full list for reflections. A
+        // segmented dome or hull can lie wholly beyond an eye's side.
+        let sky_hidden: Vec<bool> = if self.cull && stereo_eye.is_some() {
+            self.sky
+                .iter()
+                .zip(&instances)
+                .map(|(shell, instance)| {
+                    shell.emission != Some(LightPath::Iface)
+                        && self.meshes.get(shell.mesh.0 as usize).is_some_and(|mesh| {
+                            let model = glam::Mat4::from_cols_array_2d(&instance.model);
+                            let (lo, hi) =
+                                frustum::transformed_aabb(&model, mesh.bounds.0, mesh.bounds.1);
+                            frustum.sky_outside(lo, hi)
+                        })
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
         if dome_gain != 1.0 {
             for dome in instances.iter_mut().take(self.stars.slot) {
                 for channel in &mut dome.color[..3] {
@@ -577,13 +617,7 @@ impl Renderer {
                 region_bottom: region.map_or([0.0; 4], |r| r[1]),
             }
         }));
-        let first_shadow_instance = instances.len();
-        instances.extend(shadow_casters.iter().map(|&i| Instance {
-            model: draws[i].model.to_cols_array_2d(),
-            color: draws[i].color,
-            light: draws[i].light as u32,
-            ..bytemuck::Zeroable::zeroed()
-        }));
+        let first_shadow_instance = far.add_instances(draws, &shadow_casters, &mut instances);
         let water_normal_y = crate::water_reflect::water_normal_height(&self.meshes, draws, &keep);
         let reflect_setup = water_normal_y.map(|water_y| {
             let sky_base_instances = instances[..sky_base].to_vec();
@@ -793,13 +827,23 @@ impl Renderer {
         bolts.vertices.clear();
         bolts.runs.clear();
         bolts.blur_runs.clear();
-        crate::particles::build_into(&mut bolts, &[], &[&self.particles.sky], camera);
+        bolts.soft = false;
+        crate::particles::build_into(&mut bolts, &[], &[&self.particles.sky], camera, None);
         let sky_particle_runs = bolts.runs.len();
+        // Soft sprites at High (`soft_particles.rs`): this view's uniform.
+        bolts.soft = !ab.skips("bolts+particles") && self.prepare_soft_particles(view_proj);
         crate::particles::build_into(
             &mut bolts,
             &self.bolts.bolts,
             &[&self.particles.particles, &extra],
             camera,
+            self.cull.then(|| {
+                if stereo_eye.is_some() {
+                    crate::particles::ParticleCull::Stereo(&view_proj)
+                } else {
+                    crate::particles::ParticleCull::Flat(&frustum)
+                }
+            }),
         );
         if !bolts.vertices.is_empty() {
             let vb = bytemuck::cast_slice(&bolts.vertices);
@@ -865,9 +909,25 @@ impl Renderer {
         // The DomeInfo frame filter (`filter.rs`): its parameters and copy.
         let bloom = self.prepare_bloom(width, height);
         let particle_blur = !bolts.blur_runs.is_empty() && !ab.skips("bolts+particles");
-        if particle_blur {
-            self.particle_blur
-                .prepare(&self.device, self.format, [width, height]);
+        // Only a hard, depth-preserving sequence can be replayed against a
+        // single read-only depth buffer. Leave soft particles, sky mixes and
+        // depth-writing debris on the original two passes.
+        let pair_bloom = bloom
+            && stereo_eye.is_some()
+            && self.view_formats_ok
+            && !self.world.key.hdr
+            && self.world.key.samples == 1
+            && self.bloom.can_pair
+            && self.depth_load_ok
+            && self.world.particle_display.is_some()
+            && !ab.skips("bloom")
+            && !ab.skips("bolts+particles")
+            && sky_particle_runs == 0
+            && !bolts.soft
+            && !bolts.runs.iter().any(|r| r.solid)
+            && bolts.runs.iter().any(|r| r.glow);
+        if pair_bloom {
+            self.prepare_paired_bloom();
         }
         let filter = self.filter_wanted();
         if filter {
@@ -877,10 +937,18 @@ impl Renderer {
         if softness {
             self.prepare_softness(width, height);
         }
+        let full = self.water() == crate::Water::Enhanced;
         let water_targets = reflect_setup.as_ref().map(|_| {
             self.water_reflect
-                .prepare_targets(&self.device, self.format, [width, height])
+                .prepare_targets(&self.device, world_format, [width, height], full)
         });
+        let has_water = (0..draws.len()).any(|i| keep[i] && draws[i].layer == DrawLayer::Water);
+        let mut water_hi = self.water_hi_frame(
+            has_water,
+            view_proj,
+            [width, height],
+            water_targets.as_ref(),
+        );
 
         // Acquire the frame's color view.
         let acquire = std::time::Instant::now();
@@ -889,6 +957,11 @@ impl Renderer {
             if let Some(wait) = self.acquire_delay {
                 std::thread::sleep(wait);
             }
+        }
+        #[cfg(feature = "test-support")]
+        if self.skip_frames {
+            self.skip_view(&far);
+            return Ok(());
         }
         // A later split view of a present takes the image the first one acquired; if the first
         // one found the surface lost, the whole present is skipped.
@@ -899,7 +972,8 @@ impl Renderer {
             match self.held_frame.take() {
                 Some((f, _)) => Some(f),
                 None if external.is_none() && matches!(self.target, Target::Window { .. }) => {
-                    return Ok(())
+                    self.skip_view(&far);
+                    return Ok(());
                 }
                 None => None,
             }
@@ -908,6 +982,7 @@ impl Renderer {
             held
         } else if external.is_none() && matches!(self.target, Target::Window { .. }) {
             let Some(frame) = self.acquire_window()? else {
+                self.skip_view(&far);
                 return Ok(());
             };
             Some(frame)
@@ -930,6 +1005,7 @@ impl Renderer {
         }
 
         let mut draw_calls = 0u32;
+        let mut bindings = SceneBindings::default();
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -940,14 +1016,14 @@ impl Renderer {
         // Only a present's first view is timed, unless `time_every_view` is on (the bench, or
         // the window under `OPENBF_GPU_TIMING=1`): then every view is, and the timer sums them
         // per present.
-        let mut timer = if first || self.time_every_view || self.stereo_eye.is_some() {
+        let mut timer = if first || self.time_every_view || stereo_eye.is_some() {
             self.gpu_timer.take()
         } else {
             None
         };
         // Under `time_every_view` each view is a part of its present's sum; else the one
         // timed view is its present whole.
-        let ends_present = self.stereo_eye.map_or_else(
+        let ends_present = stereo_eye.map_or_else(
             || !self.time_every_view || slot.is_none_or(|s| s.last),
             |eye| eye == 1,
         );
@@ -955,10 +1031,12 @@ impl Renderer {
             t.begin(
                 &self.device,
                 &mut encoder,
-                self.stereo_eye
-                    .map_or(first || !self.time_every_view, |eye| eye == 0),
+                stereo_eye.map_or(first || !self.time_every_view, |eye| eye == 0),
             );
         }
+        // Ambient occlusion (`ssao.rs`): the view's last occlusion in place.
+        let ao = self.ao();
+        let ao_on = crate::ssao::begin(fields!(self), ao, slot.map(|s| s.rect), [width, height]);
         let sun_pass = self.sun_shadow.as_ref().filter(|_| shadow_before.is_some());
         if let Some(shadow) = sun_pass {
             draw_calls += shadow.draw_casters(
@@ -972,44 +1050,86 @@ impl Renderer {
             if let Some(t) = &mut timer {
                 t.mark(&mut encoder, "sun shadow depth");
             }
+            draw_calls += shadow.draw_far(self, &mut encoder, draws, &far);
+            if let (Some(t), true) = (&mut timer, far.on()) {
+                t.mark(&mut encoder, "sun cascade depth");
+            }
         }
         // A scaled world draws in its own target, frame and depth, until the
         // upscale below; so does any world under FXAA (`world_scale.rs`).
-        let fxaa = self.aa() == crate::Aa::Fxaa && !ab.skips("fxaa");
+        // Quest renders into the eye target at native scale by default. A
+        // second full-eye target and FXAA pass would undo the direct bloom path.
+        let fxaa = stereo_eye.is_none() && self.aa() == crate::Aa::Fxaa && !ab.skips("fxaa");
+        // The map pass's own set under MSAA (`msaa.rs`) or point lights
+        // per pixel (`pixel_lights.rs`), taken out of the map meanwhile.
+        let mut map_key = self.map_key();
+        if self.quest_msaa.is_some() && stereo_eye.is_none() {
+            map_key = map_key.with_samples(1);
+        }
+        #[cfg(feature = "test-support")]
+        if let Some(eye) = stereo_eye {
+            self.test_clock_mark(&mut encoder, eye as u32 * 4);
+        }
+        let mut map_set = (map_key != self.world.key)
+            .then(|| self.world_sets.remove(&map_key))
+            .flatten();
+        let msaa_on = map_set.as_ref().is_some_and(|s| s.key.samples > 1);
+        // The HDR world always draws in its own target, tone mapped at the end.
+        let hdr = self.world.key.hdr;
         let world_target = ((width, height) != (frame_width, frame_height)
             || fxaa
+            || hdr
+            || msaa_on
             || slot.is_some()
             || ((particle_blur || reflect_setup.is_some())
                 && !frame_texture
                     .usage()
                     .contains(wgpu::TextureUsages::COPY_SRC)))
         .then(|| {
-            self.world_scale
-                .target(&self.device, self.format, [width, height])
+            let target = self
+                .world_scale
+                .target(&self.device, world_format, [width, height]);
+            // A Quest eye or mono crop comes from this cache too. At native
+            // scale the final pass must still sample a different texture.
+            if &target.texture == frame_texture {
+                self.world_scale.alternate(&self.device, &target)
+            } else {
+                target
+            }
         });
         // [ours] A split view's bloom composite writes a second world target rather than
         // copying the frame first (`bloom.rs`); the passes after it draw there.
         let bloom_on = bloom && !ab.skips("bloom");
         let bloom_out = match (&world_target, slot) {
-            (Some(t), Some(_)) if bloom_on => {
-                let out = self.world_scale.bloom_out(&self.device, self.format, t);
+            (Some(t), Some(_)) if bloom_on && t.display_view().is_some() => {
+                let out = self.world_scale.alternate(&self.device, t);
                 self.bloom
-                    .prepare_direct(&self.device, self.format, &t.texture);
+                    .prepare_direct(&self.device, world_format, &t.texture);
                 Some(out)
             }
             _ => None,
         };
         let frame_view = view.clone();
-        let (frame_texture, view) = match &world_target {
+        let (post_texture, post_view) = match &world_target {
             Some(t) => (&t.texture, t.view.clone()),
             None => (frame_texture, view),
+        };
+        // Both eyes reuse the same bloom input in queue order. Only exchange
+        // colour attachments: keep the world depth and the final eye target.
+        let stereo_bloom = bloom_on && stereo_eye.is_some() && self.view_formats_ok && !hdr;
+        let scene = stereo_bloom.then(|| self.bloom_scene_view().clone());
+        let (frame_texture, view) = if let Some(scene) = &scene {
+            (scene.texture(), scene.clone())
+        } else {
+            (post_texture, post_view.clone())
         };
         let depth_view: &wgpu::TextureView = match (&world_target, external) {
             (Some(t), _) => &t.depth,
             (None, Some(t)) => &t.0.depth,
             (None, None) => &self.depth_view,
         };
-        let water_view = self.water_display_format.map(|format| {
+        // The HDR world's plain view takes the display draws in the same pass.
+        let water_view = self.world.display.filter(|_| !hdr).map(|format| {
             frame_texture.create_view(&wgpu::TextureViewDescriptor {
                 format: Some(format),
                 ..Default::default()
@@ -1031,7 +1151,65 @@ impl Renderer {
                 t.mark(&mut encoder, "water reflection");
             }
         }
+        // The HDR world starts from the sky's back layers, blended as Medium does.
+        let solid = &sky_order[..sky_solid_count];
+        let back = match ab.skips("sky") {
+            true => 0,
+            false => self.sky_back_count(solid),
+        };
+        let sky_back = (back > 0).then(|| {
+            self.world_scale
+                .target(&self.device, self.format, [width, height])
+        });
+        if let Some(target) = &sky_back {
+            draw_calls +=
+                self.draw_sky_back(&mut encoder, target, solid, back, star_count, sky_clear);
+            if let Some(t) = &mut timer {
+                t.mark(&mut encoder, "sky");
+            }
+        }
+        // The sky target already holds the clear; `sky_into` leaves out its black.
+        let clear = match &sky_back {
+            Some(_) => [0.0; 4],
+            None => clear,
+        };
         {
+            // Under MSAA the map pass draws from the sky through the blend
+            // pass in multisampled targets with a matching set (`msaa.rs`);
+            // `single` keeps the world target the resolves write.
+            let single = (frame_texture, view.clone(), depth_view);
+            let ms = match msaa_on {
+                true => self.msaa.as_mut().map(|s| {
+                    s.target(
+                        &self.device,
+                        world_format,
+                        self.world.display,
+                        [width, height],
+                    )
+                }),
+                false => None,
+            };
+            let mut single_set = map_set
+                .take()
+                .map(|set| std::mem::replace(&mut self.world, set));
+            let (frame_texture, view, depth_view) = match &ms {
+                Some(m) => (&m.texture, m.view.clone(), &m.depth),
+                None => (frame_texture, view.clone(), depth_view),
+            };
+            let water_view = match &ms {
+                Some(_) => self.world.display.filter(|_| !hdr).map(|format| {
+                    frame_texture.create_view(&wgpu::TextureViewDescriptor {
+                        format: Some(format),
+                        ..Default::default()
+                    })
+                }),
+                None => water_view.clone(),
+            };
+            let samples = frame_texture.sample_count();
+            #[cfg(feature = "test-support")]
+            if let Some(eye) = stereo_eye {
+                self.eye_samples[eye] = [samples, depth_view.texture().sample_count()];
+            }
             // Render pass shape from an earlier wgpu project's main.rs "Main Render Pass".
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("map pass"),
@@ -1070,28 +1248,28 @@ impl Renderer {
             // the sky pass (`analysis/re-stars.md` §3).
             let star_slot = self.stars.slot.min(self.sky.len());
             let mut sky_fx_drawn = false;
+            if let Some(sky) = &sky_back {
+                self.world_scale
+                    .sky_into(&self.device, &mut pass, sky, samples);
+                draw_calls += 1;
+            }
             if (sky_base > 0 || star_count > 0) && !ab.skips("sky") {
                 pass.set_bind_group(0, &self.globals_bg, &[]);
                 pass.set_vertex_buffer(1, self.instance_buf.slice(..));
                 let mut bound = None;
-                for item in sky_order[..sky_solid_count]
+                for (n, item) in sky_order[back..sky_solid_count]
                     .iter()
                     .map(|&slot| Some((slot, &self.sky[slot])))
                     .chain([None])
+                    .enumerate()
                 {
-                    if item.map_or(self.sky.len(), |(i, _)| i) == star_slot && star_count > 0 {
-                        if let (Some((vbuf, _)), Some((ibuf, _))) =
-                            (&self.stars.vertex_buf, &self.stars.instance_buf)
-                        {
-                            pass.set_pipeline(&self.star_pipeline);
-                            pass.set_bind_group(1, self.tex_bg(None), &[]);
-                            pass.set_vertex_buffer(0, vbuf.slice(..));
-                            pass.set_vertex_buffer(1, ibuf.slice(..));
-                            pass.draw(0..star_count, 0..1);
-                            draw_calls += 1;
-                            pass.set_vertex_buffer(1, self.instance_buf.slice(..));
-                            bound = None;
-                        }
+                    // The stars before the first shell left are in the back target.
+                    let stars_due = back == 0 || n > 0;
+                    if stars_due && item.map_or(self.sky.len(), |(i, _)| i) == star_slot {
+                        draw_calls +=
+                            self.draw_stars(&mut pass, &self.world.star_pipeline, star_count);
+                        pass.set_vertex_buffer(1, self.instance_buf.slice(..));
+                        bound = None;
                     }
                     if !sky_fx_drawn && item.is_none_or(|(_, shell)| shell.depth) {
                         draw_calls += self.draw_particle_runs(
@@ -1106,22 +1284,25 @@ impl Renderer {
                     let Some((slot, shell)) = item else {
                         break;
                     };
+                    if sky_hidden.get(slot) == Some(&true) {
+                        continue;
+                    }
                     let Some(mesh) = self.meshes.get(shell.mesh.0 as usize) else {
                         continue;
                     };
                     // Shells keep their authored order
                     // (a cloud deck composites over the dome, and an OPAQUE shell
                     // PAINTS over what is under it), so switch rather than sort.
-                    let pipeline_idx = (
+                    let sky_idx = (
                         usize::from(shell.depth),
                         usize::from(shell.lit),
                         Self::sky_mode(shell).index(),
                     );
-                    if bound != Some(pipeline_idx) {
+                    if bound != Some(sky_idx) {
                         pass.set_pipeline(
-                            &self.sky_pipelines[pipeline_idx.0][pipeline_idx.1][pipeline_idx.2],
+                            &self.world.sky_pipelines[sky_idx.0][sky_idx.1][sky_idx.2],
                         );
-                        bound = Some(pipeline_idx);
+                        bound = Some(sky_idx);
                     }
                     pass.set_bind_group(1, self.tex_bg(shell.texture), &[]);
                     draw_mesh(&mut pass, mesh, slot as u32..slot as u32 + 1);
@@ -1170,9 +1351,12 @@ impl Renderer {
                         mark(&mut timer, &mut pass, l);
                     }
                     drop(pass);
+                    let src = self.msaa_copy_source(
+                        &mut encoder, ms.as_ref(), single.0, &single.1, single.2,
+                    );
                     draw_calls += self.terrain_light_pass(
                         &mut encoder,
-                        frame_texture,
+                        src,
                         &view,
                         depth_view,
                         &terrain_runs,
@@ -1184,6 +1368,7 @@ impl Renderer {
                     pass.set_bind_group(0, &self.globals_bg, &[]);
                     pass.set_vertex_buffer(1, self.instance_buf.slice(..));
                     bound_layer = None;
+                    bindings.reset();
                     water_display_active = false;
                 }
                 if let Some(shadow) = sun_pass.filter(|_| at_shadow) {
@@ -1191,11 +1376,13 @@ impl Renderer {
                         mark(&mut timer, &mut pass, l);
                     }
                     drop(pass);
+                    let sampled = self.msaa_depth_source(&mut encoder, ms.as_ref(), single.2);
                     draw_calls += shadow.composite(
                         self,
                         &mut encoder,
                         frame_texture,
                         depth_view,
+                        sampled,
                         shadow_cell,
                     );
                     pass = continue_pass(&mut encoder, &view, depth_view, "after sun shadows");
@@ -1203,6 +1390,7 @@ impl Renderer {
                     pass.set_bind_group(0, &self.globals_bg, &[]);
                     pass.set_vertex_buffer(1, self.instance_buf.slice(..));
                     bound_layer = None;
+                    bindings.reset();
                     water_display_active = false;
                 }
                 // The skinned opaque draws, one call each with its palette,
@@ -1228,14 +1416,15 @@ impl Renderer {
                     }
                     if !skin_opaque.is_empty() && !ab.skips("soldiers") {
                         pass.set_pipeline(match (fade, ab.discard) {
-                            (false, false) => &self.no_discard.skinned,
-                            (true, false) => &self.no_discard.fade_skinned,
-                            (false, true) => &self.skinned_pipeline,
-                            (true, true) => &self.fade_skinned_pipeline,
+                            (false, false) => &self.world.no_discard.skinned,
+                            (true, false) => &self.world.no_discard.fade_skinned,
+                            (false, true) => &self.world.skinned_pipeline,
+                            (true, true) => &self.world.fade_skinned_pipeline,
                         });
                         pass.set_vertex_buffer(1, self.skinned_instance_buf.slice(..));
+                        bindings.reset();
                         for &i in &skin_opaque {
-                            self.draw_skinned(&mut pass, &skinned[i], i, palette_slots[i]);
+                            bindings.skinned(self, &mut pass, &skinned[i], i, palette_slots[i]);
                             draw_calls += 1;
                         }
                     }
@@ -1246,13 +1435,14 @@ impl Renderer {
                     // `[O]`), and every spec segment the side bake writes is
                     // an opaque one (BF2 skips 0x04, `bake::spec`; no BF1
                     // side segment carries 0x04 and 0x20 together).
-                    // `draw_skinned` binds each draw's palette.
+                    // Each segment uses the palette of its base draw.
                     if let (Some(spec_bg), false) = (&self.spec_bg, skin_spec.is_empty()) {
-                        pass.set_pipeline(&self.spec_skinned_pipeline);
+                        pass.set_pipeline(&self.world.spec_skinned_pipeline);
                         pass.set_bind_group(3, spec_bg, &[]);
                         pass.set_vertex_buffer(1, self.skinned_instance_buf.slice(..));
+                        bindings.reset();
                         for &i in &skin_spec {
-                            self.draw_skinned(&mut pass, &skinned[i], i, palette_slots[i]);
+                            bindings.skinned(self, &mut pass, &skinned[i], i, palette_slots[i]);
                             draw_calls += 1;
                         }
                     }
@@ -1271,6 +1461,7 @@ impl Renderer {
                     // Back to the world's instances for the water runs.
                     pass.set_vertex_buffer(1, self.instance_buf.slice(..));
                     bound_layer = None;
+                    bindings.reset();
                 }
                 if key.is_none() {
                     break;
@@ -1294,15 +1485,31 @@ impl Renderer {
                     );
                 let need_refract_copy =
                     is_water_normal && !water_scene_copied && water_targets.is_some();
-                if water_display != water_display_active || need_refract_copy {
+                let need_depth_copy =
+                    d.layer == DrawLayer::Water && Self::water_hi_needs_copy(water_hi.as_ref());
+                if water_display != water_display_active || need_refract_copy || need_depth_copy {
                     if let Some(l) = section.take() {
                         mark(&mut timer, &mut pass, l);
                     }
                     drop(pass);
+                    if let Some(hi) = water_hi.as_mut().filter(|_| need_depth_copy) {
+                        if self.water_hi_copy(&mut encoder, hi, depth_view) {
+                            if let Some(t) = &mut timer {
+                                t.mark(&mut encoder, "water depth copy");
+                            }
+                        }
+                    }
                     if need_refract_copy {
                         if let Some(wt) = &water_targets {
+                            let src = self.msaa_copy_source(
+                                &mut encoder,
+                                ms.as_ref(),
+                                single.0,
+                                &single.1,
+                                single.2,
+                            );
                             encoder.copy_texture_to_texture(
-                                frame_texture.as_image_copy(),
+                                src.as_image_copy(),
                                 wt.scene_tex.as_image_copy(),
                                 wgpu::Extent3d {
                                     width,
@@ -1326,6 +1533,7 @@ impl Renderer {
                     pass.set_bind_group(0, &self.globals_bg, &[]);
                     pass.set_vertex_buffer(1, self.instance_buf.slice(..));
                     bound_layer = None;
+                    bindings.reset();
                     water_display_active = water_display;
                 }
                 let may_discard = sorts[order[run_start]].may_discard;
@@ -1357,20 +1565,28 @@ impl Renderer {
                         continue;
                     };
                     if bound_layer.map(|b| b.0) != Some(DrawLayer::Spec) {
-                        pass.set_pipeline(&self.spec_pipeline);
+                        pass.set_pipeline(&self.world.spec_pipeline);
                         pass.set_bind_group(2, &self.palette_bg, &[0]);
                         pass.set_bind_group(3, spec_bg, &[]);
                         bound_layer = Some((DrawLayer::Spec, false, may_discard));
                     }
                 } else if bound_layer != Some((d.layer, is_water_normal, may_discard)) {
-                    if is_water_normal {
+                    let hi_normal = water_hi.as_ref().and_then(|h| h.normal(samples));
+                    if let (true, Some((pipe, group))) = (is_water_normal, hi_normal) {
+                        pass.set_pipeline(pipe);
+                        pass.set_bind_group(2, &self.palette_bg, &[0]);
+                        pass.set_bind_group(3, group, &[]);
+                    } else if is_water_normal {
                         if let Some(wt) = &water_targets {
-                            pass.set_pipeline(&self.water_reflect.pipeline);
+                            let water = self.water_reflect.pipeline_for(&self.device, samples, hdr);
+                            pass.set_pipeline(water);
                             pass.set_bind_group(2, &self.palette_bg, &[0]);
                             pass.set_bind_group(3, &wt.bg, &[]);
                         }
+                    } else if let (DrawLayer::Water, Some(hi)) = (d.layer, &water_hi) {
+                        pass.set_pipeline(hi.flat(samples, may_discard));
                     } else {
-                        let clean = &self.no_discard;
+                        let clean = &self.world.no_discard;
                         pass.set_pipeline(match (d.layer, fade) {
                             (DrawLayer::Water, _) if !may_discard => &clean.water,
                             (DrawLayer::TerrainLayer, _) if !may_discard => &clean.terrain_layer,
@@ -1381,28 +1597,32 @@ impl Renderer {
                             // The water pass carries its own fade (see
                             // `water_pipeline`), so it takes the same pipeline
                             // either way.
-                            (DrawLayer::Water, _) => &self.water_pipeline,
+                            (DrawLayer::Water, _) => &self.world.water_pipeline,
                             // Additive, faded in its own entry point like the
                             // water it lies on (see `speckle_pipeline`).
-                            (DrawLayer::Speckle, _) => &self.speckle_pipeline,
+                            (DrawLayer::Speckle, _) => &self.world.speckle_pipeline,
                             // No fade twin: no sheet is drawn on a fade map.
-                            (DrawLayer::FarSheet, _) => &self.far_sheet_pipeline,
+                            (DrawLayer::FarSheet, _) => &self.world.far_sheet_pipeline,
                             // Folds the fade in its own entry point.
-                            (DrawLayer::TerrainLayer, _) => &self.terrain_layer_pipeline,
+                            (DrawLayer::TerrainLayer, _) => &self.world.terrain_layer_pipeline,
                             (DrawLayer::Spec, _) => unreachable!("bound above"),
                             (DrawLayer::Overlay, _) => unreachable!("bound in overlay pass"),
-                            (DrawLayer::Mask, false) => &self.mask_pipeline,
-                            (DrawLayer::Mask, true) => &self.fade_mask_pipeline,
-                            (_, false) => &self.pipeline,
-                            (_, true) => &self.fade_pipeline,
+                            (DrawLayer::Mask, false) => &self.world.mask_pipeline,
+                            (DrawLayer::Mask, true) => &self.world.fade_mask_pipeline,
+                            (_, false) => &self.world.pipeline,
+                            (_, true) => &self.world.fade_pipeline,
                         });
                     }
                     bound_layer = Some((d.layer, is_water_normal, may_discard));
                 }
-                pass.set_bind_group(1, self.tex_bg(d.texture), &[]);
-                draw_mesh(
+                // Enhanced flat water: the foam layer's group absorbs nothing.
+                if let (DrawLayer::Water, false, Some(hi)) = (d.layer, is_water_normal, &water_hi) {
+                    pass.set_bind_group(2, hi.flat_group(self.is_water_foam(d.texture)), &[]);
+                }
+                bindings.world(
+                    self,
                     &mut pass,
-                    &self.meshes[d.mesh.0 as usize],
+                    d,
                     (sky_base + run_start) as u32..(sky_base + run_end) as u32,
                 );
                 draw_calls += 1;
@@ -1434,7 +1654,7 @@ impl Renderer {
                         "grass display colour",
                     );
                 }
-                pass.set_pipeline(&self.grass_pipeline);
+                pass.set_pipeline(&self.world.grass_pipeline);
                 pass.set_bind_group(0, &self.globals_bg, &[]);
                 pass.set_vertex_buffer(0, vbuf.slice(..));
                 pass.set_vertex_buffer(1, ibuf.slice(..));
@@ -1467,7 +1687,10 @@ impl Renderer {
                 pass.set_bind_group(0, &self.globals_bg, &[]);
                 pass.set_vertex_buffer(1, self.instance_buf.slice(..));
                 for &slot in &sky_order[sky_solid_count..] {
-                    let pipeline = &self.sky_pipelines[1][usize::from(self.sky[slot].lit)][1];
+                    if sky_hidden.get(slot) == Some(&true) {
+                        continue;
+                    }
+                    let pipeline = &self.world.sky_pipelines[1][usize::from(self.sky[slot].lit)][1];
                     draw_calls += self.draw_sky_slot(&mut pass, slot, pipeline);
                 }
             }
@@ -1477,12 +1700,12 @@ impl Renderer {
                 let fading = fade || matches!(b, Blended::World(i) if draws[i].fade.is_some());
                 if bound_skinned != Some((skin, fading, additive)) {
                     pass.set_pipeline(match (skin, fading, additive) {
-                        (false, false, true) => &self.additive_blend_pipeline,
-                        (false, true, true) => &self.fade_additive_blend_pipeline,
-                        (false, false, false) => &self.blend_pipeline,
-                        (false, true, false) => &self.fade_blend_pipeline,
-                        (true, false, _) => &self.skinned_blend_pipeline,
-                        (true, true, _) => &self.fade_skinned_blend_pipeline,
+                        (false, false, true) => &self.world.additive_blend_pipeline,
+                        (false, true, true) => &self.world.fade_additive_blend_pipeline,
+                        (false, false, false) => &self.world.blend_pipeline,
+                        (false, true, false) => &self.world.fade_blend_pipeline,
+                        (true, false, _) => &self.world.skinned_blend_pipeline,
+                        (true, true, _) => &self.world.fade_skinned_blend_pipeline,
                     });
                     pass.set_bind_group(0, &self.globals_bg, &[]);
                     pass.set_vertex_buffer(
@@ -1493,6 +1716,7 @@ impl Renderer {
                             self.instance_buf.slice(..)
                         },
                     );
+                    bindings.reset();
                     bound_skinned = Some((skin, fading, additive));
                 }
                 match b {
@@ -1501,16 +1725,46 @@ impl Renderer {
                         let d = &draws[i];
                         let inst = (sky_base + world_slot) as u32;
                         world_slot += 1;
-                        pass.set_bind_group(1, self.tex_bg(d.texture), &[]);
-                        draw_mesh(&mut pass, &self.meshes[d.mesh.0 as usize], inst..inst + 1);
+                        bindings.world(self, &mut pass, d, inst..inst + 1);
                     }
                     Blended::Skinned(i) => {
-                        self.draw_skinned(&mut pass, &skinned[i], i, palette_slots[i])
+                        bindings.skinned(self, &mut pass, &skinned[i], i, palette_slots[i])
                     }
                 }
                 draw_calls += 1;
             }
             mark(&mut timer, &mut pass, "blend");
+
+            // MSAA ends here: colour and depth resolve into the world target
+            // and the rest of the frame draws one sample (`msaa.rs`).
+            if let (Some(m), Some(state), Some(set)) =
+                (&ms, &self.msaa, single_set.take_if(|_| ms.is_some()))
+            {
+                drop(pass);
+                state.resolve(&mut encoder, m, Some(&single.1), single.2);
+                put_back(&mut self.world, &mut self.world_sets, map_key, Some(set));
+                if let Some(t) = &mut timer {
+                    t.mark(&mut encoder, "msaa resolve");
+                }
+                pass = continue_pass(&mut encoder, &single.1, single.2, "after msaa resolve");
+            }
+            // Point lights per pixel at 1 sample: the frame's set back.
+            put_back(&mut self.world, &mut self.world_sets, map_key, single_set);
+            let (view, depth_view) = (single.1, single.2);
+            if ao_on {
+                drop(pass);
+                let (enc, eye) = (&mut encoder, scene_camera.position);
+                crate::ssao::pass(
+                    fields!(self),
+                    enc,
+                    ao,
+                    depth_view,
+                    view_proj,
+                    eye,
+                    &mut timer,
+                );
+                pass = continue_pass(&mut encoder, &view, depth_view, "after ssao");
+            }
 
             // The energy shell (`energy_dome.rs`): after the blend pass and
             // before the bolts and particles, in a pass of its own that reads
@@ -1525,60 +1779,105 @@ impl Renderer {
             // The laser bolts (card FXB) and the particles (card FXP2):
             // after the blend pass, far to near, each bolt's core (NORMAL)
             // then its glow (ADDITIVE), each particle by its blend.
-            if self.particle_display.is_none() && !ab.skips("bolts+particles") {
-                draw_calls +=
-                    self.draw_particle_runs(&mut pass, &bolts.runs[sky_particle_runs..], false);
+            if self.world.particle_display.is_none() && !ab.skips("bolts+particles") {
+                let (runs, pass) = (&bolts.runs[sky_particle_runs..], pass.forget_lifetime());
+                let views = [&view, depth_view];
+                let (mut pass, calls) =
+                    self.draw_particles(&mut encoder, Some(pass), views, runs, false, bolts.soft);
+                draw_calls += calls;
                 mark(&mut timer, &mut pass, "bolts+particles");
             }
         }
-        if let (Some(display), false) = (
-            &self.particle_display,
+        let sources = || bloom_gather::GatherList {
+            draws,
+            order: &order,
+            sky_order: &sky_order,
+            sky_base,
+            sky_hidden: &sky_hidden,
+            bolts: &bolts,
+        };
+        if pair_bloom {
+            debug_assert!(stereo_bloom);
+            let paired = self.bloom.paired.as_mut().expect("prepared paired bloom");
+            paired.prepare(&self.device, depth_view);
+            draw_calls += self.bloom_gather_pass(
+                &mut encoder,
+                depth_view,
+                sources(),
+                ab.skips("sky"),
+                Some(water_view.as_ref().expect("particle display view")),
+                &mut timer,
+            );
+        } else if let (Some(display), false) = (
+            &self.world.particle_display,
             bolts.runs.is_empty() || ab.skips("bolts+particles"),
         ) {
             let display_view = frame_texture.create_view(&wgpu::TextureViewDescriptor {
                 format: Some(display.format),
                 ..Default::default()
             });
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("particle pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &display_view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: depth_view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-            });
-            draw_calls +=
-                self.draw_particle_runs(&mut pass, &bolts.runs[sky_particle_runs..], true);
+            let runs = &bolts.runs[sky_particle_runs..];
+            let views = [&display_view, depth_view];
+            let (mut pass, calls) =
+                self.draw_particles(&mut encoder, None, views, runs, true, bolts.soft);
+            draw_calls += calls;
             mark(&mut timer, &mut pass, "bolts+particles");
         }
-        // The particle blur and the sun flare draw in display values. The
-        // world target always carries the non-sRGB view; a surface carries
-        // it only where the backend allows, and without it both are left out
-        // rather than making an illegal view.
-        let frame_display_view = (world_target.is_some()
-            || external.is_some()
-            || display_view_allowed(self.format, self.display_view_format()))
-        .then(|| {
-            frame_texture.create_view(&wgpu::TextureViewDescriptor {
-                format: Some(self.format.remove_srgb_suffix()),
-                ..Default::default()
-            })
-        });
-        if let (true, Some(frame_display_view)) = (particle_blur, &frame_display_view) {
+        // The particle blur and the sun flare draw in display values. A world
+        // or external target carries that view (the HDR world its plain
+        // view), and a surface where the backend allows; without it both are
+        // left out rather than making an illegal view.
+        let frame_display_view = match world_target.as_ref().or(external.map(|t| &t.0)) {
+            Some(t) => t.display_view(),
+            None => display_view_allowed(self.format, self.display_view_format()).then(|| {
+                frame_texture.create_view(&wgpu::TextureViewDescriptor {
+                    format: Some(self.format.remove_srgb_suffix()),
+                    ..Default::default()
+                })
+            }),
+        };
+        // Before the composite, heat distortion must land in the same image
+        // as the world, not the eye target that bloom is about to overwrite.
+        let blur_view = if stereo_bloom {
+            water_view.as_ref()
+        } else {
+            frame_display_view.as_ref()
+        };
+        if let (true, Some(frame_display_view)) = (particle_blur, blur_view) {
+            // The downsample finishes before the mask writes to the eye.
+            // Sample its display values directly, including before bloom.
+            let direct = stereo_eye.is_some()
+                && !hdr
+                && frame_display_view.texture() == frame_texture
+                && frame_texture.sample_count() == 1
+                && frame_texture
+                    .usage()
+                    .contains(wgpu::TextureUsages::TEXTURE_BINDING);
+            self.particle_blur.prepare(
+                &self.device,
+                world_format,
+                [width, height],
+                direct.then_some(frame_display_view),
+            );
+            let characters = !skin_opaque.is_empty() && !ab.skips("soldiers");
+            if characters && direct {
+                self.particle_blur
+                    .prepare_mask(&self.device, &self.world_shaders, world_format);
+            }
+            let mut mask = |pass: &mut wgpu::RenderPass<'_>, pipeline: &wgpu::RenderPipeline| {
+                pass.set_bind_group(0, &self.globals_bg, &[]);
+                pass.set_pipeline(pipeline);
+                pass.set_vertex_buffer(1, self.skinned_instance_buf.slice(..));
+                bindings.reset();
+                for &i in &skin_opaque {
+                    bindings.skinned(self, pass, &skinned[i], i, palette_slots[i]);
+                }
+                skin_opaque.len() as u32
+            };
+            if characters && direct {
+                let mut pass = self.particle_blur.coverage_pass(&mut encoder, depth_view);
+                draw_calls += mask(&mut pass, self.particle_blur.mask_pipeline());
+            }
             let mut pass = self.particle_blur.pass(
                 &mut encoder,
                 frame_texture,
@@ -1586,17 +1885,11 @@ impl Renderer {
                 depth_view,
             );
             draw_calls += 1;
-            pass.set_bind_group(0, &self.globals_bg, &[]);
-            let characters = !skin_opaque.is_empty() && !ab.skips("soldiers");
-            if characters {
+            if characters && !direct {
                 pass.set_stencil_reference(1);
-                pass.set_pipeline(&self.heat_character_mask);
-                pass.set_vertex_buffer(1, self.skinned_instance_buf.slice(..));
-                for &i in &skin_opaque {
-                    self.draw_skinned(&mut pass, &skinned[i], i, palette_slots[i]);
-                    draw_calls += 1;
-                }
+                draw_calls += mask(&mut pass, &self.world.heat_character_mask);
             }
+            pass.set_bind_group(0, &self.globals_bg, &[]);
             pass.set_vertex_buffer(0, self.bolts.vertex_buf.as_ref().unwrap().0.slice(..));
             for over_character in [false, true].into_iter().take(1 + usize::from(characters)) {
                 self.particle_blur.bind_composite(&mut pass, over_character);
@@ -1612,70 +1905,16 @@ impl Renderer {
             }
         }
         if bloom_on {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("bloom gather"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: self.bloom_gather_view(),
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: depth_view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-            });
-            pass.set_bind_group(0, &self.globals_bg, &[]);
-            pass.set_vertex_buffer(1, self.instance_buf.slice(..));
-            if !ab.skips("sky") && self.sky.iter().any(|s| s.emission.is_some()) {
-                for &slot in &sky_order {
-                    let pipeline = &self.bloom.gather.sky[Self::sky_mode(&self.sky[slot]).index()];
-                    draw_calls += self.draw_sky_slot(&mut pass, slot, pipeline);
-                }
+            if !pair_bloom {
+                draw_calls += self.bloom_gather_pass(
+                    &mut encoder,
+                    depth_view,
+                    sources(),
+                    ab.skips("sky"),
+                    None,
+                    &mut timer,
+                );
             }
-            for (slot, &i) in order.iter().enumerate() {
-                let d = &draws[i];
-                if !matches!(d.light, LightPath::Glow | LightPath::Unscaled)
-                    || !matches!(
-                        d.layer,
-                        DrawLayer::Opaque | DrawLayer::Mask | DrawLayer::Blend
-                    )
-                {
-                    continue;
-                }
-                pass.set_pipeline(match d.layer {
-                    DrawLayer::Mask => &self.bloom.gather.mask,
-                    DrawLayer::Blend => &self.bloom.gather.blend,
-                    _ => &self.bloom.gather.world,
-                });
-                pass.set_bind_group(1, self.tex_bg(d.texture), &[]);
-                let inst = (sky_base + slot) as u32;
-                draw_mesh(&mut pass, &self.meshes[d.mesh.0 as usize], inst..inst + 1);
-                draw_calls += 1;
-            }
-            if let (Some((vbuf, _)), Some((ibuf, _))) =
-                (&self.bolts.vertex_buf, &self.bolts.instance_buf)
-            {
-                pass.set_pipeline(&self.bloom.gather.particle);
-                pass.set_vertex_buffer(0, vbuf.slice(..));
-                pass.set_vertex_buffer(1, ibuf.slice(..));
-                for run in bolts.runs.iter().filter(|r| r.glow) {
-                    pass.set_bind_group(1, self.tex_bg(run.texture), &[]);
-                    pass.draw(run.vertices.clone(), 0..1);
-                    draw_calls += 1;
-                }
-            }
-            mark(&mut timer, &mut pass, "bloom gather");
-            drop(pass);
             draw_calls += self.sun_flare_pass(
                 &mut encoder,
                 self.bloom_gather_view(),
@@ -1692,25 +1931,18 @@ impl Renderer {
             draw_calls += self.bloom_pass(
                 &mut encoder,
                 frame_texture,
-                &view,
+                &post_view,
                 bloom_out.as_ref().map(|o| &o.view),
                 &mut timer,
             );
         }
-        // A split view carries on in the bloom's own target.
+        // A split view carries on in the bloom's own target. Stereo returns
+        // to the eye colour target before flares, filters and eye overlays.
         let (frame_texture, view, frame_display_view, world_target) = match &bloom_out {
-            Some(o) => (
-                &o.texture,
-                o.view.clone(),
-                Some(o.texture.create_view(&wgpu::TextureViewDescriptor {
-                    format: Some(self.format.remove_srgb_suffix()),
-                    ..Default::default()
-                })),
-                Some(o),
-            ),
+            Some(o) => (&o.texture, o.view.clone(), o.display_view(), Some(o)),
             None => (
-                frame_texture,
-                view,
+                post_texture,
+                post_view,
                 frame_display_view,
                 world_target.as_ref(),
             ),
@@ -1760,30 +1992,24 @@ impl Renderer {
         }
         if !overlays.is_empty() && !ab.skips("blend") {
             let mut pass = continue_pass(&mut encoder, &view, depth_view, "world overlays");
-            pass.set_pipeline(&self.overlay_pipeline);
+            pass.set_pipeline(&self.world.overlay_pipeline);
             pass.set_bind_group(0, &self.globals_bg, &[]);
             pass.set_vertex_buffer(1, self.instance_buf.slice(..));
+            bindings.reset();
             for (slot, &i) in overlays.iter().enumerate() {
                 let d = &draws[i];
-                pass.set_bind_group(1, self.tex_bg(d.texture), &[]);
                 let inst = (sky_base + overlay_base + slot) as u32;
-                draw_mesh(&mut pass, &self.meshes[d.mesh.0 as usize], inst..inst + 1);
+                bindings.world(self, &mut pass, d, inst..inst + 1);
                 draw_calls += 1;
             }
             mark(&mut timer, &mut pass, "overlays");
         }
         if let Some(t) = &world_target {
-            self.world_scale.upscale_into(
-                &mut encoder,
-                t,
-                &frame_view,
-                slot.map(|s| s.rect),
-                first,
-                fxaa,
-            );
+            let (rect, tm) = (slot.map(|s| s.rect), &mut timer);
+            let label = self.present_world(&mut encoder, t, &frame_view, rect, first, fxaa, ab, tm);
             draw_calls += 1;
             if let Some(t) = &mut timer {
-                t.mark(&mut encoder, if fxaa { "fxaa" } else { "upscale" });
+                t.mark(&mut encoder, label);
             }
         }
         self.frame_stats = FrameStats {
@@ -1803,15 +2029,22 @@ impl Renderer {
                 t.mark(&mut encoder, "hud");
             }
         }
+        #[cfg(feature = "test-support")]
+        if let Some(eye) = stereo_eye {
+            self.test_clock_mark(&mut encoder, eye as u32 * 4 + 1);
+        }
         if let Some(t) = &mut timer {
             t.resolve(&mut encoder);
+        }
+        if let Some(eye) = eye_output {
+            eye.finish(self, &mut encoder);
         }
         self.queue.submit([encoder.finish()]);
         if clear_shadows {
             self.shadows.clear();
         }
         if let Some(mut t) = timer {
-            t.submitted(ends_present, self.stereo_eye);
+            t.submitted(ends_present, stereo_eye);
             self.gpu_timer = Some(t);
         }
         // Not the last split view: keep the image for the next one.

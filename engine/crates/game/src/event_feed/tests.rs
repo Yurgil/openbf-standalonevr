@@ -1130,6 +1130,39 @@ fn the_cross_counts_the_units_that_took_the_order() {
     }
 }
 
+/// Two players of one machine or two: each feed shows its own viewer's
+/// order and count, whatever slot he has, and never the other's.
+#[test]
+fn each_player_sees_only_their_own_order() {
+    for (slot, near) in [(0usize, 0.0), (1, 200.0)] {
+        let (mut sim, me, feed) = squad_scene(0);
+        let other = sim
+            .spawn(&UnitSpec::player_in_slot(1, 1, Vec3::new(200.0, 0.0, 0.0)))
+            .expect("second player");
+        // One bot beside the player who gives the order.
+        sim.spawn(&UnitSpec {
+            controller: Controller::Ai,
+            ..UnitSpec::trooper(1, Vec3::new(near + 5.0, 0.0, 0.0))
+        })
+        .expect("bot");
+        let viewers = [me, other];
+        let mut feeds = [feed, EventFeed::new(texts(), ["all", "imp"], &[])];
+        for t in 0..core::TICK_HZ {
+            let mut pads = [pad(0), pad(0)];
+            if t == 1 {
+                pads[slot] = pad(buttons::SQUAD_FOLLOW);
+            }
+            sim.step(&pads);
+            for (f, v) in feeds.iter_mut().zip(viewers) {
+                f.tick(&sim, v);
+            }
+        }
+        let own = feeds[slot].squad(sim.tick).expect("their own cross");
+        assert_eq!((own.arm, own.count), (hud_squad::RIGHT, Some(1)));
+        assert!(feeds[1 - slot].squad(sim.tick).is_none(), "slot {slot}");
+    }
+}
+
 /// The spawn screens' texts (card SSELB): a Lua key path, a hash the
 /// ELF names, a weapon class by its `weapons.<side>.weap.<rest>` key,
 /// each falling back to the disc's English where the table lacks it.
@@ -1451,6 +1484,157 @@ fn a_pilot_flashes_when_their_hull_is_damaged_and_a_gunner_does_not() {
     });
     happen(&mut s, &[hit]);
     assert_eq!(s.feed.damage_flash(s.sim.tick, me), 128.0 / 255.0);
+}
+
+#[test]
+#[ignore = "needs a GPU and OPENBF_QUEST_PACK, run alone (process-wide mount)"]
+fn quest_damage_reaches_both_eye_edges_on_foot_in_a_vehicle_and_in_a_turret() {
+    use crate::hud_feed::{EyeMarkers, HudView};
+    use core::vehicle::{SeatKind, VehicleKind, VehicleSpec};
+    use render::{Camera, Renderer, StereoOverlay, StereoView};
+    use ui::hud_draw::Viewport;
+
+    let pack = std::path::PathBuf::from(std::env::var_os("OPENBF_QUEST_PACK").unwrap());
+    let root = std::env::temp_dir().join(format!("quest_hud_{}", std::process::id()));
+    pak::select_archive(&pack, &["assets_baked", "missions"]).unwrap();
+    assert!(pak::mount(&root, "assets_baked"));
+    let [w, h] = [1680, 1760];
+    let mut r = Renderer::new_headless_stereo(w, h).unwrap();
+    #[cfg(not(target_os = "android"))]
+    r.set_test_stereo_msaa(true);
+    let samples = r.stereo_scene_samples();
+    eprintln!("Quest HUD MSAA={samples}x anisotropy={}x", r.scene_anisotropy());
+    let mut hud = HudView::for_renderer(&root, &r).unwrap();
+    let eyes = std::array::from_fn(|i| StereoView {
+        camera: Camera::default().eye(
+            Vec3::X * [-0.032, 0.032][i],
+            glam::Quat::IDENTITY,
+            [[-0.82, 0.73, 0.8, -0.8], [-0.73, 0.82, 0.8, -0.8]][i],
+        ),
+        rect: [i as u32 * w, 0, w, h],
+    });
+    for kind in [
+        None,
+        Some(VehicleKind::Hover),
+        Some(VehicleKind::Turret),
+        Some(VehicleKind::Flyer),
+    ] {
+        let mut s = scene();
+        let me = s.me;
+        s.sim.unit_mut(me).unwrap().first_person = false;
+        // Building turrets have gunners only. A gunner flashes on a direct
+        // hit to the player, while a pilot also sees hits to the hull.
+        let mut hit = Event::Hit {
+            direct: true,
+            shooter: s.rebels[0],
+            victim: me,
+            damage: 20.0,
+            health_left: 100.0,
+            age: 0.0,
+            dir: Vec3::X,
+            dealt: 1.0,
+            taken: 1.0,
+        };
+        if let Some(kind) = kind {
+            let turret = kind == VehicleKind::Turret;
+            let vehicle = s.sim.spawn_vehicle(&VehicleSpec {
+                kind,
+                class: 0,
+                home_team: None,
+                neutral_when_empty: true,
+                spawn_pad: None,
+                pos: Vec3::ZERO,
+                yaw: 0.0,
+                max_health: 120.0,
+                health_type: core::weapon::HealthType::Vehicle,
+                seats: vec![if turret {
+                    SeatKind::Gunner(0)
+                } else {
+                    SeatKind::Pilot
+                }],
+            });
+            s.sim.vehicles[vehicle.index as usize].health.cur = 100.0;
+            assert!(s.sim.seat_unit(me, vehicle, 0));
+            if !turret {
+                hit = Event::VehicleHit {
+                    shooter: None,
+                    vehicle,
+                    damage: 20.0,
+                    dir: None,
+                };
+            }
+        }
+        happen(&mut s, &[hit]);
+        let mut model = ui::hud::HudModel {
+            hp: 100.0,
+            hp_max: 120.0,
+            seat_health: kind.map(|_| (100.0, 120.0)),
+            damage_flash: s.feed.damage_flash(s.sim.tick, me),
+            ..Default::default()
+        };
+        assert_eq!(model.damage_flash, 128.0 / 255.0, "{kind:?}");
+        let peripheral = kind == Some(VehicleKind::Flyer);
+        let markers = peripheral.then(|| {
+            [0, 1].map(|_| EyeMarkers {
+                size: [w, h],
+                ..Default::default()
+            })
+        });
+        let size = if peripheral { [w, h] } else { [2 * w, h] };
+        let tile = render::stereo_reticle_tile(size);
+        let viewport = if peripheral {
+            Viewport::Peripheral { reticle_tile: Some(tile) }
+        } else {
+            Viewport::ReticleTile(tile)
+        };
+        for scale in [1.0, 0.75] {
+            r.set_world_scale(scale);
+            let paint_eyes = hud.update_stereo(
+                &model, 0.0, size, viewport, None, &eyes, markers.as_ref(),
+            );
+            assert!(paint_eyes);
+            r.render_stereo_frame(
+                &Camera::default(),
+                &eyes,
+                &[],
+                &[],
+                [0.0, 0.0, 0.0, 1.0],
+                Some(StereoOverlay {
+                    paint: &mut |eye, d, q, enc, view, size| {
+                        hud.paint_layer(eye, d, q, enc, view, size);
+                    },
+                    aim_point: Some(Vec3::NEG_Z * 10.0),
+                    peripheral_size: peripheral.then_some([w, h]),
+                    campaign_popup: false,
+                    eye_markers: paint_eyes,
+                }),
+            )
+            .unwrap();
+            let (rgba, width, height) = r.capture_rgba().unwrap();
+            assert_eq!([width, height], [2 * w, h]);
+            assert_eq!(r.eye_attachment_samples(), [[samples; 2]; 2]);
+            for eye in 0..2 {
+                // Visible stock HUD artwork over the red flash on a black scene.
+                let start = (4 * eye * w) as usize;
+                assert!(rgba.chunks_exact(4 * width as usize).any(|row| {
+                    row[start..start + (4 * w) as usize].chunks_exact(4)
+                        .any(|p| p[1] > 32 || p[2] > 32)
+                }), "{kind:?} scale {scale}, eye {eye}: missing HUD");
+                for (x, y) in [(0, 0), (w - 1, 0), (0, h - 1), (w - 1, h - 1)] {
+                    let offset = (4 * (y * width + eye * w + x)) as usize;
+                    let pixel = &rgba[offset..offset + 4];
+                    assert!(
+                        pixel[0] >= 120 && pixel[1..3] == [0, 0],
+                        "{kind:?} scale {scale}, eye {eye} ({x},{y}): {pixel:?}"
+                    );
+                }
+            }
+            eprintln!("{kind:?} scale {scale}: full damage flash at all four corners of both eyes");
+        }
+        model.damage_flash = 0.0;
+        let paint_eyes = hud.update_stereo(&model, 0.0, size, viewport, None, &eyes, markers.as_ref());
+        assert_eq!(paint_eyes, peripheral);
+    }
 }
 
 #[test]
@@ -1852,7 +2036,10 @@ fn flag_message_keys_follow_the_objective_scripts() {
     use crate::event_feed::flag_message_key as key;
     assert_eq!(key(true, 0, 1, 0, "taken"), "game.flag.friend.taken");
     assert_eq!(key(true, 0, 1, 1, "taken"), "game.flag.enemy.taken");
-    assert_eq!(key(false, 0, 1, 1, "captured"), "game.oneflag.friend.captured");
+    assert_eq!(
+        key(false, 0, 1, 1, "captured"),
+        "game.oneflag.friend.captured"
+    );
     assert_eq!(key(false, 0, 1, 0, "dropped"), "game.oneflag.enemy.dropped");
 }
 

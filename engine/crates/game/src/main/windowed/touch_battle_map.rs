@@ -76,6 +76,10 @@ impl TouchBattleMap {
         self.latched || self.holding
     }
 
+    pub(super) fn shows_hero_offer(&self, hud_hidden: bool) -> bool {
+        !hud_hidden || self.open()
+    }
+
     /// A captured Y cannot become Use or Back when the thumb leaves the rest
     /// or the screen changes while Y is still down.
     pub(super) fn passes(&self, button: Button) -> bool {

@@ -167,7 +167,7 @@ mod tests {
             .parse()
             .expect("MASK_CUTOFF is a float literal");
         assert!(
-            SHADER.contains("base.a < MASK_CUTOFF"),
+            SHADER.contains("alpha * in.color.a < MASK_CUTOFF"),
             "fs_mask no longer tests against MASK_CUTOFF; update ALPHA_TEST to match"
         );
         for a in 0..=255u8 {

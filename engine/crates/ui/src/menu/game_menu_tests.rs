@@ -155,6 +155,8 @@ fn the_options_page_is_shared_with_the_shell() {
     assert!(!rows(&pad).contains(&Row::MouseSensitivity));
     let keyboard = page(PausePage::Settings(SettingsPage::KeyboardMouse));
     assert!(rows(&keyboard).contains(&Row::MouseSensitivity));
+    // Mouse pilots have an aim assist of their own.
+    assert!(rows(&keyboard).contains(&Row::Assist));
     assert!(!rows(&keyboard).contains(&Row::Rumble));
     let cheats = page(PausePage::Cheats);
     assert_eq!(rows(&cheats), [Row::PageBack, Row::Cheat(0), Row::Cheat(1)]);
@@ -344,6 +346,18 @@ fn the_game_menu_rows_take_the_mouse() {
         ..ground()
     };
     assert_eq!(click_label(&options, "Back"), vec![MenuAction::ClosePage]);
+    let quest = MenuModel { quest_stereo: Some(false), ..options };
+    assert_eq!(
+        click_label(&quest, "VR Options"),
+        vec![MenuAction::OpenPage(PausePage::Settings(SettingsPage::Vr))]
+    );
+    let vr = MenuModel {
+        page: Some(PausePage::Settings(SettingsPage::Vr)),
+        quest_weapon_motion: true,
+        ..quest
+    };
+    assert_eq!(click_label(&vr, "Stereo View"), vec![MenuAction::SetQuestStereo(true)]);
+    assert_eq!(click_label(&vr, "Immersive Weapons"), vec![MenuAction::SetQuestWeaponMotion(false)]);
     let asked = MenuModel {
         popup: Some(Popup::Quit),
         ..ground()
@@ -382,10 +396,10 @@ fn career_awards_can_be_set_with_confirm_or_the_value_arrows() {
 }
 
 /// Issue #168/#170: Game Options ends with Player name, showing the
-/// selected profile's name; it is read-only everywhere, since profiles own
-/// their (unique) names.
+/// selected profile's name; it is read-only in a battle and wherever the
+/// profile cannot be renamed, and the main menu's row renames it.
 #[test]
-fn the_player_name_row_shows_the_profile_name_read_only() {
+fn the_player_name_row_renames_only_from_the_main_menu() {
     let battle = MenuModel {
         page: Some(PausePage::Settings(SettingsPage::Game)),
         player_name: "Ann".into(),
@@ -407,6 +421,28 @@ fn the_player_name_row_shows_the_profile_name_read_only() {
         navigate(&shell, input(|i| i.confirm = true)).1,
         vec![MenuAction::Denied],
         "a locked row answers with the denied sound"
+    );
+    let mut main = MenuModel {
+        player_name_editable: true,
+        ..shell
+    };
+    assert_eq!(row_locked(&main, Row::PlayerName), None);
+    assert_eq!(
+        row_text(&main, Row::PlayerName),
+        ("Rename Profile".to_owned(), Some("Ann".to_owned()))
+    );
+    assert_eq!(
+        navigate(&main, input(|i| i.confirm = true)).1,
+        vec![MenuAction::EditPlayerName]
+    );
+    let row = main.cursor;
+    main.cursor = 0;
+    let anim = crate::pause_draw::Animation::default();
+    let target = crate::pause_draw::Target::Row(row);
+    assert_eq!(
+        crate::pause_draw::click(&mut main, &anim, target).1,
+        vec![MenuAction::EditPlayerName],
+        "a click"
     );
 }
 

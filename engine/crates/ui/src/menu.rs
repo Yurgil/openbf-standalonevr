@@ -154,6 +154,8 @@ pub struct MenuModel {
     pub network_meter: bool,
     /// Issue #168: the name other players see (Game Options' Player name).
     pub player_name: String,
+    /// The main menu's Options, with a saved profile: the name row renames it.
+    pub player_name_editable: bool,
 
     /// Team size percentage (the historical action name is SetAiCap).
     pub team_size_pct: u32,
@@ -180,6 +182,9 @@ pub struct MenuModel {
     /// Graphics Quality (issue #198): the tier and whether its overrides
     /// were changed ([`GraphicsQuality`]).
     pub graphics_quality: GraphicsQuality,
+    /// The chosen tier's features this GPU cannot draw, by name; they draw
+    /// their lower setting. Empty on most GPUs (OpenGL leaves several out).
+    pub graphics_left_out: Vec<&'static str>,
     pub terrain_lod: bool,
     pub hard_shadows: bool,
     pub scene_softness: bool,
@@ -190,8 +195,10 @@ pub struct MenuModel {
     /// can take Exclusive (not on Wayland; the row steps past it).
     pub window_mode: WindowMode,
     pub exclusive_fullscreen: bool,
-    /// Quest replaces the desktop display mode row with Flat / Stereo.
+    /// Present on Quest, even in flat mode. Enables the VR Options category.
     pub quest_stereo: Option<bool>,
+    pub quest_weapon_motion: bool,
+    pub low_power_resolution: bool,
     /// The Button prompts row's value and the footer's names.
     pub input_icons_label: &'static str,
     pub icons: crate::input_icons::Icons,
@@ -314,7 +321,7 @@ pub enum MenuAction {
     SetFpsCounter(FpsCounter),
     /// Issue #168: the net meter overlay on or off.
     SetNetworkMeter(bool),
-    /// Issue #168: the shell's Player name row opens its text box.
+    /// The main menu's Rename Profile row opens the name keyboard.
     EditPlayerName,
     EditBindings(SettingsPage, ControlContext),
     /// Issue #194, the Splitscreen options: two players top and bottom (else
@@ -354,6 +361,8 @@ pub enum MenuAction {
     /// Issue #172: the Display mode row's choice.
     SetWindowMode(WindowMode),
     SetQuestStereo(bool),
+    SetQuestWeaponMotion(bool),
+    ToggleLowPowerResolution,
     /// The Button prompts row, a step on (+1) or back (-1) through its choices.
     CycleInputIcons(i32),
     ToggleViewpoint,
@@ -492,11 +501,14 @@ pub enum Row {
     /// Issue #172: Windowed / Fullscreen / Exclusive.
     WindowMode,
     QuestStereo,
+    QuestWeaponMotion,
+    LowPowerResolution,
     HudLayout,
     ResetGraphics,
     FpsCounter,
     NetworkMeter,
-    /// Issue #168: the LAN player name (edited in the shell only).
+    /// The profile's name, which LAN players see. Rename Profile in the main
+    /// menu ([`MenuModel::player_name_editable`]), read-only elsewhere.
     PlayerName,
     Assist,
     AiCap,
@@ -602,6 +614,7 @@ pub fn rows(m: &MenuModel) -> Vec<Row> {
         // Issue #194: a split match has its Splitscreen page last.
         Some(PausePage::Options) => std::iter::once(Row::PageBack)
             .chain(SettingsPage::CATEGORIES.map(Row::Settings))
+            .chain(m.quest_stereo.map(|_| Row::Settings(SettingsPage::Vr)))
             .chain(
                 m.split
                     .is_some()
@@ -612,12 +625,12 @@ pub fn rows(m: &MenuModel) -> Vec<Row> {
             .chain(split_rows(m))
             .collect(),
         Some(PausePage::Settings(page)) => std::iter::once(Row::PageBack)
-            .chain((page == SettingsPage::Graphics && m.quest_stereo.is_some() && m.in_shell.is_none())
-                .then_some(Row::HudLayout))
-            .chain(page.rows().iter().copied().filter_map(|row| match row {
-                Row::WindowMode if m.quest_stereo.is_some() => Some(Row::QuestStereo),
-                Row::TerrainLod if m.quest_stereo.is_some() => None,
-                _ => Some(row),
+            .chain(page.rows().iter().copied().filter(|row| match row {
+                Row::WindowMode | Row::TerrainLod => m.quest_stereo.is_none(),
+                Row::QuestStereo | Row::QuestWeaponMotion => m.quest_stereo.is_some(),
+                Row::HudLayout => m.quest_stereo.is_some() && m.in_shell.is_none(),
+                Row::LowPowerResolution => m.quest_stereo == Some(true),
+                _ => true,
             }))
             .collect(),
         Some(PausePage::HudLayout) => vec![Row::PageBack],
@@ -670,7 +683,10 @@ pub fn press(m: &MenuModel, row: Row) -> Option<MenuAction> {
         Row::NetworkMeter => MenuAction::SetNetworkMeter(!m.network_meter),
         Row::AutoQuality => MenuAction::SetAutoQuality(!m.auto_quality),
         Row::HardShadows => MenuAction::ToggleHardShadows,
+        Row::LowPowerResolution => MenuAction::ToggleLowPowerResolution,
         Row::QuestStereo => MenuAction::SetQuestStereo(!m.quest_stereo?),
+        Row::QuestWeaponMotion if m.quest_stereo.is_some() =>
+            MenuAction::SetQuestWeaponMotion(!m.quest_weapon_motion),
         Row::PlayerName if row_locked(m, row).is_none() => MenuAction::EditPlayerName,
         Row::ResetGraphics => MenuAction::ResetGraphics,
         Row::CareerAwards => MenuAction::SetCareerAwards(m.career_awards_disabled),
@@ -722,7 +738,7 @@ pub fn row_help(m: &MenuModel, row: Row) -> Option<String> {
 }
 
 /// The Graphics Quality row's help: what the tier draws, and Custom's base.
-fn graphics_quality_help(q: GraphicsQuality) -> String {
+fn graphics_quality_help(q: GraphicsQuality, left_out: &[&str]) -> String {
     let what = match q.tier {
         0 => {
             "Low: lighter on the GPU, for shared screens and small PCs. No sun shadows, \
@@ -731,16 +747,31 @@ fn graphics_quality_help(q: GraphicsQuality) -> String {
         1 => "Medium: the standard look.",
         _ => {
             "High and Ultra are being built up: so far they keep distant textures \
-             sharper. Their modern lighting and effects are coming."
+             sharper, smooth edges with 4x MSAA, soften smoke where it meets \
+             walls and the ground, light floors and walls smoothly around \
+             blaster bolts, explosions and lamps, and cast sun shadows much \
+             farther out with softer edges. Water shows sharper reflections, \
+             a soft shoreline and deeper water fading into its colour. \
+             Light brighter than white glows with a soft halo, and soldiers \
+             and vehicles darken softly in corners and close to walls. More \
+             modern lighting and effects are coming."
         }
     };
-    match q.custom {
+    let help = match q.custom {
         true => format!(
             "Custom: {} with your own Hard Shadows, Scene Softness or Distant Terrain. \
              Choose a tier to reset them.\n{what}",
             q.name()
         ),
         false => what.to_owned(),
+    };
+    match left_out {
+        [] => help,
+        [one] => format!("{help}\nThis GPU cannot draw {one}: it is off."),
+        _ => format!(
+            "{help}\nThis GPU cannot draw {}: they are off.",
+            left_out.join(", ")
+        ),
     }
 }
 
@@ -787,9 +818,12 @@ fn own_row_help(m: &MenuModel, row: Row) -> Option<String> {
             m.exclusive_fullscreen,
             cfg!(target_os = "macos"),
         )),
-        Row::QuestStereo => Some("Stereo tracks your head during active play. Menus use the flat screen.".into()),
+        Row::QuestWeaponMotion => Some(
+            "Adds weight, recoil and spread to guns in solo first-person stereo.".into(),
+        ),
+        Row::QuestStereo => Some("Turn on stereo and head tracking in battle. Menus stay flat.".into()),
         Row::AutoQuality if m.quest_stereo == Some(true) => Some(
-            "Adjusts resolution in the flat view. Stereo uses the selected graphics quality."
+            "Adjusts flat view resolution. For stereo, use VR Options."
                 .into(),
         ),
         Row::AutoQuality => Some(
@@ -797,8 +831,18 @@ fn own_row_help(m: &MenuModel, row: Row) -> Option<String> {
              up; it sharpens again when there is time. Menus and the HUD stay sharp."
                 .to_owned(),
         ),
-        Row::GraphicsQuality => Some(graphics_quality_help(m.graphics_quality)),
+        Row::LowPowerResolution if m.quest_stereo == Some(true) => Some(
+            "Renders each eye at 75% per axis. The HUD stays sharp."
+                .into(),
+        ),
+        Row::GraphicsQuality => Some(graphics_quality_help(
+            m.graphics_quality,
+            &m.graphics_left_out,
+        )),
         Row::Fov(kind) => fov::help(kind),
+        Row::PlayerName => {
+            Some("Rename this profile. Its saves, career and settings stay with it.".into())
+        }
         Row::CareerAwards => Some(
             "Use earned weapons and stat bonuses. Medals and career stats still count when off."
                 .to_owned(),
@@ -900,10 +944,12 @@ pub fn row_scope(row: Row) -> Option<RowScope> {
         | Row::SplitNameTags
         | Row::SplitHudSize
         | Row::HudLayout
-        | Row::QuestStereo => Host,
+        | Row::LowPowerResolution
+        | Row::QuestStereo
+        | Row::QuestWeaponMotion => Host,
         Row::Settings(SettingsPage::Game)
         | Row::Settings(SettingsPage::Audio)
-        | Row::Settings(SettingsPage::Graphics)
+        | Row::Settings(SettingsPage::Graphics | SettingsPage::Vr)
         | Row::ClassPicker
         | Row::ClassBack
         | Row::ClassChoice(_)
@@ -954,7 +1000,9 @@ pub fn action_scope(a: MenuAction) -> Option<RowScope> {
         | MenuAction::ToggleTerrainLod
         | MenuAction::ToggleHardShadows
         | MenuAction::ToggleSceneSoftness
+        | MenuAction::ToggleLowPowerResolution
         | MenuAction::SetQuestStereo(_)
+        | MenuAction::SetQuestWeaponMotion(_)
         | MenuAction::SetAutoQuality(_)
         | MenuAction::SetWindowMode(_) => Host,
         MenuAction::OpenClassPicker
@@ -979,12 +1027,17 @@ pub fn action_scope(a: MenuAction) -> Option<RowScope> {
 /// with this reason as its help, and takes no step.
 pub fn row_locked(m: &MenuModel, row: Row) -> Option<&'static str> {
     match row {
+        Row::LowPowerResolution if m.auto_quality && m.quest_stereo != Some(true) => {
+            Some("Automatic quality sets the resolution. Turn it off to choose.")
+        }
         Row::Cheats if m.cheats.is_empty() => {
             Some("Cheats are available while a battle is paused.")
         }
-        // The name is the selected profile's (issue #170): one place to
-        // choose it keeps every name on this computer unique.
-        Row::PlayerName => Some("Your profile's name. Choose or create a profile after Start."),
+        // The name is the selected profile's (issue #170): the profile store
+        // keeps every name on this computer unique.
+        Row::PlayerName if !m.player_name_editable => {
+            Some("Your profile's name. Change it in the main menu: Options, Game Options.")
+        }
         Row::AiCap if m.team_size_off && m.in_shell.is_none() => {
             Some("Team Size is fixed in this battle: it has no map team sizes to scale.")
         }
@@ -1010,11 +1063,18 @@ pub(crate) fn is_value_row(row: Row) -> bool {
             | Row::FpsCounter
             | Row::NetworkMeter
             | Row::AutoQuality
+            | Row::TerrainLod
             | Row::HardShadows
+            | Row::SceneSoftness
             | Row::WindowMode
-            | Row::GraphicsQuality
+            | Row::LowPowerResolution
             | Row::QuestStereo
+            | Row::QuestWeaponMotion
+            | Row::Viewpoint
+            | Row::GraphicsQuality
             | Row::Rumble
+            | Row::RumbleOnFire
+            | Row::InvertY
             | Row::MouseSensitivity
             | Row::PadLookSensitivity
             | Row::FlightControls
@@ -1196,8 +1256,9 @@ fn navigate_steps(m: &MenuModel, input: MenuInput, step: StepSize) -> (usize, Ve
                 actions.push(MenuAction::SetWindowMode(next));
             }
         }
-        Row::QuestStereo if single && adjust => {
-            if let Some(action) = press(m, Row::QuestStereo) {
+        Row::LowPowerResolution if single && adjust => actions.push(MenuAction::ToggleLowPowerResolution),
+        row @ (Row::QuestStereo | Row::QuestWeaponMotion) if single && adjust => {
+            if let Some(action) = press(m, row) {
                 actions.push(action);
             }
         }
@@ -1248,6 +1309,7 @@ fn navigate_steps(m: &MenuModel, input: MenuInput, step: StepSize) -> (usize, Ve
             actions.push(MenuAction::ToggleTerrainLod)
         }
         Row::HardShadows if single && adjust => actions.push(MenuAction::ToggleHardShadows),
+        Row::RumbleOnFire if single && adjust => actions.push(MenuAction::ToggleRumbleOnFire),
         Row::SceneSoftness if single && (input.confirm || adjust) => {
             actions.push(MenuAction::ToggleSceneSoftness)
         }
@@ -1687,13 +1749,18 @@ pub(crate) fn row_text(m: &MenuModel, row: Row) -> (String, Option<String>) {
             }),
         ),
         Row::FpsCounter => ("FPS Counter".into(), Some(m.fps_counter.label().into())),
-        Row::PlayerName => ("Player Name".into(), Some(m.player_name.clone())),
+        Row::PlayerName => (
+            match m.player_name_editable {
+                true => "Rename Profile".into(),
+                false => "Player Name".into(),
+            },
+            Some(m.player_name.clone()),
+        ),
         Row::AutoQuality => ("Automatic Quality".into(), on_off(m.auto_quality)),
         Row::WindowMode => ("Display Mode".into(), Some(m.window_mode.label().into())),
-        Row::QuestStereo => (
-            "Stereo View".into(),
-            Some(if m.quest_stereo == Some(true) { "Stereo" } else { "Flat" }.into()),
-        ),
+        Row::QuestWeaponMotion => ("Immersive Weapons".into(), on_off(m.quest_weapon_motion)),
+        Row::LowPowerResolution => ("Low Power Resolution".into(), on_off(m.low_power_resolution)),
+        Row::QuestStereo => ("Stereo View".into(), on_off(m.quest_stereo == Some(true))),
         Row::NetworkMeter => ("Network Meter".into(), on_off(m.network_meter)),
         Row::Cheats => (m.texts.cheats.clone(), None),
         Row::Restart => (m.texts.restart.clone(), None),
@@ -1947,7 +2014,8 @@ pub fn draw_menu(ctx: &egui::Context, m: &MenuModel) -> Vec<MenuAction> {
                     }
                     let rows = rows(m);
                     let has_help = rows.iter().any(|r| {
-                        matches!(r, Row::Reinforcements | Row::InputIcons | Row::PadLookSensitivity | Row::FlightControls | Row::Rumble | Row::AutoQuality | Row::WindowMode | Row::GraphicsQuality | Row::QuestStereo)
+                        matches!(r, Row::Reinforcements | Row::InputIcons | Row::PadLookSensitivity | Row::FlightControls | Row::Rumble | Row::AutoQuality | Row::WindowMode | Row::GraphicsQuality | Row::QuestStereo | Row::QuestWeaponMotion)
+                            || (*r == Row::LowPowerResolution && m.quest_stereo == Some(true))
                             || row_locked(m, *r).is_some()
                     });
                     let mut hovered_help = None;
@@ -2123,11 +2191,7 @@ pub const CHEAT_WORDS: [(&str, u32); 7] = [
 pub const OUR_WORDS: [&str; 4] = ["clip", "run", "all", "cheat"];
 
 /// FNV-1a-32 with the engine's `| 0x20` fold (`FUN_00539308`).
-pub fn fnv1a_lower(bytes: &[u8]) -> u32 {
-    bytes.iter().fold(0x811c_9dc5u32, |h, &b| {
-        (h ^ u32::from(b | 0x20)).wrapping_mul(0x0100_0193)
-    })
-}
+pub use manifest::name_hash::fnv1a_lowercase_bytes as fnv1a_lower;
 
 fn cstr(buf: &[u8]) -> &[u8] {
     let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());

@@ -10,6 +10,46 @@ pub struct StereoView {
     pub rect: [u32; 4],
 }
 
+pub(crate) struct EyeTarget<'a> {
+    pub target: &'a super::FrameTarget,
+    pub index: usize,
+    atlas: &'a wgpu::TextureView,
+    rect: [u32; 4],
+    copy: bool,
+    has_hud: bool,
+}
+
+impl EyeTarget<'_> {
+    pub(super) fn finish(&self, renderer: &Renderer, encoder: &mut wgpu::CommandEncoder) {
+        #[cfg(feature = "test-support")]
+        renderer.test_clock_mark(encoder, self.index as u32 * 4 + 2);
+        if self.has_hud {
+            renderer
+                .stereo_hud
+                .as_ref()
+                .expect("painted visor")
+                .composite(encoder, self.target.view(), self.index);
+        }
+        if self.copy {
+            let mut dst = self.atlas.texture().as_image_copy();
+            dst.origin.x = self.rect[0];
+            let texture = &self.target.0.texture;
+            encoder.copy_texture_to_texture(texture.as_image_copy(), dst, texture.size());
+        } else {
+            renderer.world_scale.upscale_into(
+                encoder,
+                &self.target.0,
+                self.atlas,
+                Some(self.rect),
+                self.index == 0,
+                false,
+            );
+        }
+        #[cfg(feature = "test-support")]
+        renderer.test_clock_mark(encoder, self.index as u32 * 4 + 3);
+    }
+}
+
 pub struct StereoOverlay<'a> {
     /// Paint the shared visor with `None`, or an eye-local layer with its index.
     pub paint: &'a mut dyn FnMut(
@@ -42,6 +82,48 @@ fn fits([x, y, w, h]: [u32; 4], (width, height): (u32, u32)) -> bool {
 }
 
 impl Renderer {
+    /// Headless Quest atlas with the flat view cropped to the left eye.
+    #[cfg(feature = "test-support")]
+    pub fn new_test_quest(width: u32, height: u32) -> Result<Self, RenderError> {
+        let mut r = Self::new_headless_stereo(width, height)?;
+        r.set_test_stereo_msaa(crate::device::QUEST_MSAA_DEFAULT);
+        let crate::Target::Headless { mono_rect, .. } = &mut r.target else {
+            unreachable!()
+        };
+        *mono_rect = Some([0, 0, width, height]);
+        Ok(r)
+    }
+
+    /// Headless bench only. Two timestamp pairs per eye (world + atlas).
+    #[cfg(feature = "test-support")]
+    pub fn test_stereo_timestamps(&mut self) -> wgpu::Buffer {
+        let set = self.device.create_query_set(&wgpu::QuerySetDescriptor {
+            label: Some("stereo benchmark"),
+            ty: wgpu::QueryType::Timestamp,
+            count: 8,
+        });
+        let buffer = crate::resources::buffer(
+            &self.device,
+            "stereo timestamps",
+            4 * wgpu::QUERY_RESOLVE_BUFFER_ALIGNMENT,
+            wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,
+        );
+        self.stereo_clock = Some((set, buffer.clone()));
+        buffer
+    }
+
+    // Resolve each pair in the encoder that wrote it, before the next submit.
+    #[cfg(feature = "test-support")]
+    pub(super) fn test_clock_mark(&self, encoder: &mut wgpu::CommandEncoder, index: u32) {
+        if let Some((set, buffer)) = &self.stereo_clock {
+            encoder.write_timestamp(set, index);
+            if index % 2 == 1 {
+                let offset = u64::from(index / 2) * wgpu::QUERY_RESOLVE_BUFFER_ALIGNMENT;
+                encoder.resolve_query_set(set, index - 1..index + 1, buffer, offset);
+            }
+        }
+    }
+
     pub fn gpu_eye_samples(&self) -> Option<[GpuEyeSample<'_>; 2]> {
         self.gpu_timer.as_ref()?.eye_samples()
     }
@@ -64,7 +146,7 @@ impl Renderer {
             return Ok(false);
         };
         let size = [rect[2], rect[3]];
-        let target = self.world_scale.presentation_target(&self.device, self.format, size);
+        let target = self.world_scale.target(&self.device, self.format, size);
         let target = super::FrameTarget(target);
         self.render_frame_to(
             &target,
@@ -158,6 +240,15 @@ impl Renderer {
             self.shadows.clear();
             return Ok(false);
         };
+        // A full side-by-side atlas needs no resampling, clear or reload of
+        // the first eye. Keep the clearing blit for padded layouts and for
+        // presentation surfaces that only support attachment writes.
+        let atlas = present.view.texture();
+        let split = eyes[0].rect[2];
+        let copy = atlas.usage().contains(wgpu::TextureUsages::COPY_DST)
+            && atlas.format() == self.format
+            && eyes[0].rect == [0, 0, split, size.1]
+            && eyes[1].rect == [split, 0, size.0 - split, size.1];
         let display = self.display_view_format();
         let mono = self.size().into();
         let has_hud = overlay.as_mut().is_some_and(|overlay| {
@@ -173,12 +264,11 @@ impl Renderer {
         let result = (|| {
             for (index, eye) in eyes.iter().enumerate() {
                 let [_, _, width, height] = eye.rect;
-                let target = super::FrameTarget(self.world_scale.presentation_target(
+                let target = super::FrameTarget(self.world_scale.target(
                     &self.device,
                     self.format,
                     [width, height],
                 ));
-                self.stereo_eye = Some(index);
                 let projection = eye.camera.frustum_tangents.map_or(
                     ViewProjection::Camera,
                     |[left, right, up, down]| {
@@ -213,34 +303,23 @@ impl Renderer {
                     skinned,
                     clear,
                     eye_overlay.as_mut().map(|paint| paint as OverlayFn<'_>),
-                    Some(&target),
+                    super::SceneTarget::Eye(EyeTarget {
+                        target: &target,
+                        index,
+                        atlas: &present.view,
+                        rect: eye.rect,
+                        copy,
+                        has_hud,
+                    }),
                     false,
-                    None,
                 )?;
-                let mut encoder = self.device.create_command_encoder(&Default::default());
-                if has_hud {
-                    self.stereo_hud
-                        .as_ref()
-                        .unwrap()
-                        .composite(&mut encoder, target.view(), index);
-                }
-                self.world_scale.upscale_into(
-                    &mut encoder,
-                    &target.0,
-                    &present.view,
-                    Some(eye.rect),
-                    index == 0,
-                    false,
-                );
-                self.queue.submit([encoder.finish()]);
                 let view = self.frame_stats();
-                stats.draw_calls += view.draw_calls + 1;
+                stats.draw_calls += view.draw_calls + u32::from(!copy);
                 stats.culled += view.culled;
                 stats.submitted += view.submitted;
             }
             Ok::<(), RenderError>(())
         })();
-        self.stereo_eye = None;
         self.shadows.clear();
         result?;
         self.frame_stats = stats;
@@ -252,24 +331,61 @@ impl Renderer {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Aa, Look};
+
+    const SIDE: u32 = 64;
+
+    fn stereo(r: &mut Renderer) -> [u8; 2] {
+        let camera = Camera::default();
+        let eyes = [0, 1].map(|eye| StereoView {
+            camera,
+            rect: [eye * SIDE, 0, SIDE, SIDE],
+        });
+        assert!(r
+            .render_stereo_frame(&camera, &eyes, &[], &[], [1.0, 0.0, 0.0, 1.0], None)
+            .unwrap());
+        centers(r, 0)
+    }
+
+    fn centers(r: &Renderer, channel: usize) -> [u8; 2] {
+        let (pixels, width, _) = r.capture_rgba().unwrap();
+        [0, 1].map(|eye| {
+            let index = SIDE / 2 * width + eye * SIDE + SIDE / 2;
+            pixels[4 * index as usize + channel]
+        })
+    }
 
     #[test]
-    #[ignore = "GPU referee: scripts/gpu_tests.sh --render --lib stereo"]
-    fn mono_crop_keeps_its_output_separate_from_the_native_fxaa_pass() {
-        let mut renderer = Renderer::new_headless(128, 64).unwrap();
-        let crate::Target::Headless { mono_rect, .. } = &mut renderer.target else {
-            unreachable!()
-        };
-        *mono_rect = Some([32, 0, 64, 64]);
-        for scale in [1.0, 0.5, 1.0] {
-            renderer.set_world_scale(scale);
-            assert!(renderer
-                .render_mono_frame(&Camera::default(), &[], &[], [1.0, 0.0, 0.0, 1.0], None)
-                .unwrap());
-            let (pixels, width, _) = renderer.capture_rgba().unwrap();
-            let row = &pixels[32 * width as usize * 4..];
-            assert_eq!(&row[..3], &[0, 0, 0]);
-            assert_eq!(&row[64 * 4..64 * 4 + 3], &[255, 0, 0]);
+    #[ignore = "requires a GPU adapter with FXAA"]
+    fn quest_mono_fxaa_at_native_scale_after_stereo() {
+        let mut r = Renderer::new_test_quest(SIDE, SIDE).unwrap();
+        r.set_look(&Look::default());
+        assert_eq!(r.aa(), Aa::Fxaa);
+        assert!(!r.hdr());
+        assert_eq!(r.world_scale(), 1.0);
+        assert_eq!(stereo(&mut r), [255, 255]);
+        r.render_frame(&Camera::default(), &[], &[], [0.0, 1.0, 0.0, 1.0], None)
+            .unwrap();
+        assert_eq!(centers(&r, 1), [255, 0]);
+        assert_eq!(centers(&r, 0), [0, 0]);
+        assert_eq!(stereo(&mut r), [255, 255]);
+    }
+
+    #[test]
+    #[ignore = "requires a GPU adapter with 4x MSAA"]
+    fn quest_stereo_msaa_at_native_sdr_scale() {
+        let mut r = Renderer::new_headless_stereo(SIDE, SIDE).unwrap();
+        r.set_look(&Look {
+            aa: Aa::Off,
+            msaa: 4,
+            hdr: false,
+            ..Look::default()
+        });
+        assert_eq!(r.msaa(), 4);
+        assert!(!r.hdr());
+        for scale in [1.0, 0.75, 1.0] {
+            r.set_world_scale(scale);
+            assert_eq!(stereo(&mut r), [255, 255], "scale {scale}");
         }
     }
 }

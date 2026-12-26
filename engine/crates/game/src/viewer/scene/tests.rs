@@ -462,7 +462,9 @@ fn mustafar_world_material_moves_and_static_control_does_not() {
     let repeated = frame(&mut r, &gpu, 255.0);
     assert_eq!(a, repeated, "whole material period must repeat");
     let changed = a
-        .as_chunks::<4>().0.iter()
+        .as_chunks::<4>()
+        .0
+        .iter()
         .zip(b.as_chunks::<4>().0)
         .filter(|(a, b)| a != b)
         .count();
@@ -527,12 +529,14 @@ fn render_options_switch_live_without_reuploading_the_scene() {
     assert!(quest.terrain_lod.is_none());
     assert!(quest.draws.iter().all(|draw| draw.layer != DrawLayer::FarSheet));
     // An old Quest profile with the option on still gets the full ground.
-    let look = render::Look {
-        terrain_lod: true,
-        softness: false,
-        ..Default::default()
-    };
-    quest.apply_look(&mut r, &look);
+    quest.apply_look(
+        &mut r,
+        &render::Look {
+            terrain_lod: true,
+            softness: false,
+            ..Default::default()
+        },
+    );
     assert_eq!(frame(&mut r, &quest), frames[0]);
     if let Some(out) = std::env::var_os("OPENBF_RENDER_OPTIONS_PICTURES") {
         let out = std::path::PathBuf::from(out);
@@ -679,7 +683,7 @@ fn look_low_half_filter_differs_and_medium_is_exact_after() {
 }
 
 /// Issue #198: High draws its own row (8x anisotropic filtering over
-/// Medium's 4x), so it differs from Medium on a map's ground, and Medium
+/// Medium's 4x, and 4x MSAA), so it differs from Medium on a map's ground, and Medium
 /// after High is byte-exact.
 #[test]
 #[ignore = "requires a GPU adapter and the owned BF2 Kashyyyk bake"]
@@ -762,4 +766,337 @@ fn look_fxaa_off_differs_and_medium_is_exact_after() {
     );
     assert!(moved > 0, "FXAA off draws differently");
     assert!(medium == back, "Medium is exact after FXAA off");
+}
+
+/// Issue #198: High draws the world with 4x MSAA. Its first governor step
+/// drops it to 1 sample, which draws differently on the map's edges; and
+/// Medium after High is byte-exact (no 4-sample pass is left behind).
+#[test]
+#[ignore = "requires a GPU adapter and the owned BF2 Kashyyyk bake"]
+fn look_high_msaa_differs_and_medium_is_exact_after() {
+    use crate::graphics_tier::{table, GraphicsTier, Overrides};
+    let root = crate::assets::baked_root();
+    let scene = crate::assets::load_scene(&root.join("bf2_kas2")).unwrap();
+    let mut r = Renderer::new_headless(640, 480).unwrap();
+    let mut gpu = upload_scene(&mut r, &scene).unwrap();
+    let camera = render::Camera {
+        position: Vec3::new(-29.95, 3.23, -46.41),
+        yaw: -0.287f32.to_radians(),
+        pitch: 3.727f32.to_radians(),
+        ..Default::default()
+    };
+    let mut frame = |r: &mut Renderer, tier: GraphicsTier, down: usize| {
+        let look = table().look(tier, Overrides::of(tier), down);
+        gpu.apply_look(r, &look);
+        r.render_frame(&camera, &gpu.draws, &[], gpu.clear, None)
+            .unwrap();
+        (r.capture_rgba().unwrap().0, r.msaa())
+    };
+    let (medium, _) = frame(&mut r, GraphicsTier::Medium, 0);
+    let (high, samples) = frame(&mut r, GraphicsTier::High, 0);
+    // The ladder's MSAA step (after the AO step).
+    let ladder = &table().entry(GraphicsTier::High).unwrap().ladder;
+    let msaa_step = ladder
+        .iter()
+        .position(|s| *s == crate::graphics_tier::Step::Msaa(1))
+        .unwrap();
+    let (high_one, one) = frame(&mut r, GraphicsTier::High, msaa_step + 1);
+    let (back, _) = frame(&mut r, GraphicsTier::Medium, 0);
+    assert_eq!(one, 1, "High's MSAA step is 1 sample");
+    let moved = high
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(high_one.as_chunks::<4>().0)
+        .filter(|(a, b)| a != b)
+        .count();
+    eprintln!(
+        "High at {samples} samples against 1: {moved} of {} pixels differ",
+        high.len() / 4
+    );
+    if samples == 4 {
+        assert!(moved > 0, "MSAA draws differently");
+    } else {
+        eprintln!("this adapter draws 1 sample: the MSAA half is not checked");
+    }
+    assert!(medium == back, "Medium is exact after High");
+}
+
+/// Issue #198: High sums point lights per pixel. Aimed at Utapau's still
+/// lights in turn (lamps and command posts; Kashyyyk has none), High with
+/// them per pixel draws differently from High with them per vertex on at
+/// least one, and Medium after High is byte-exact.
+#[test]
+#[ignore = "requires a GPU adapter and the owned BF2 Utapau bake"]
+fn look_high_pixel_lights_differ_and_medium_is_exact_after() {
+    use crate::graphics_tier::{table, GraphicsTier, Overrides};
+    let root = crate::assets::baked_root();
+    let scene = crate::assets::load_scene(&root.join("bf2_uta1")).unwrap();
+    let lights = crate::point_light::still_lights(&scene);
+    assert!(!lights.is_empty(), "uta1 has still lights");
+    let mut r = Renderer::new_headless(640, 480).unwrap();
+    let mut gpu = upload_scene(&mut r, &scene).unwrap();
+    let high = table().look(GraphicsTier::High, Overrides::of(GraphicsTier::High), 0);
+    let medium = table().look(GraphicsTier::Medium, Overrides::of(GraphicsTier::Medium), 0);
+    assert!(high.pixel_lights && !medium.pixel_lights);
+    let mut best = (0usize, 0usize);
+    for (i, l) in lights.iter().enumerate().take(16) {
+        // 3 m back along +x and 2 m up, looking at the light.
+        let eye = l.pos + Vec3::new(3.0, 2.0, 0.0);
+        let to = l.pos - eye;
+        let camera = render::Camera {
+            position: eye,
+            yaw: (-to.x).atan2(-to.z),
+            pitch: (to.y / to.length()).asin(),
+            ..Default::default()
+        };
+        let mut frame = |r: &mut Renderer, look: &render::Look| {
+            gpu.apply_look(r, look);
+            r.render_frame(&camera, &gpu.draws, &[], gpu.clear, None)
+                .unwrap();
+            r.capture_rgba().unwrap().0
+        };
+        let before = frame(&mut r, &medium);
+        let px = frame(&mut r, &high);
+        let vertex = frame(
+            &mut r,
+            &render::Look {
+                pixel_lights: false,
+                ..high
+            },
+        );
+        let back = frame(&mut r, &medium);
+        assert!(before == back, "light {i}: Medium is exact after High");
+        let moved = px
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(vertex.as_chunks::<4>().0)
+            .filter(|(a, b)| a != b)
+            .count();
+        if moved > best.1 {
+            best = (i, moved);
+        }
+    }
+    eprintln!(
+        "High per pixel against per vertex: most moved {} of {} pixels (light {} of {})",
+        best.1,
+        640 * 480,
+        best.0,
+        lights.len()
+    );
+    assert!(best.1 > 0, "point lights per pixel draw differently");
+}
+
+/// Issue #198: Enhanced water on a real map, High against Medium, at a steep
+/// and a grazing eye over the first water triangle. High's water draws
+/// differently from High with Classic water, the frames raise no validation
+/// error (wgpu panics on one), and Medium after High is byte-exact. Returns
+/// whether the map drew the PC reflection. `OPENBF_WATER_CAPTURE=<dir>` keeps
+/// the frames.
+fn enhanced_water_on(dir: &std::path::Path) -> bool {
+    use crate::graphics_tier::{table, GraphicsTier, Overrides};
+    let scene = crate::assets::load_scene(dir).unwrap();
+    let mesh = scene.water.as_ref().expect("a water map");
+    let mut r = Renderer::new_headless(640, 480).unwrap();
+    let mut gpu = upload_scene(&mut r, &scene).unwrap();
+    let tris = mesh.indices.len() / 3;
+    let camera_at = |centre: Vec3, offset: Vec3| render::Camera {
+        position: centre + offset,
+        yaw: offset.x.atan2(offset.z),
+        pitch: (-offset.y / offset.length()).asin(),
+        ..Default::default()
+    };
+    // The water triangle (of 32 spread over the mesh) whose steep view shows
+    // the most water: water over terrain, not under it.
+    let mut best = (0usize, Vec3::ZERO);
+    for k in 0..32 {
+        let t = k * tris / 32;
+        let centre = mesh.indices[t * 3..t * 3 + 3]
+            .iter()
+            .map(|&i| Vec3::from(mesh.positions[i as usize]))
+            .sum::<Vec3>()
+            / 3.0;
+        gpu.animate_water(&mut r, 0.0, centre).unwrap();
+        let camera = camera_at(centre, Vec3::new(0.0, 6.0, 4.0));
+        let dry: Vec<_> = gpu
+            .draws
+            .iter()
+            .filter(|d| d.layer != render::DrawLayer::Water)
+            .copied()
+            .collect();
+        let mut shot = |draws: &[render::DrawCmd]| {
+            r.render_frame(&camera, draws, &[], gpu.clear, None)
+                .unwrap();
+            r.capture_rgba().unwrap().0
+        };
+        let (wet, dry) = (shot(&gpu.draws), shot(&dry));
+        let shown = wet
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(dry.as_chunks::<4>().0)
+            .filter(|(a, b)| a != b)
+            .count();
+        if shown > best.0 {
+            best = (shown, centre);
+        }
+    }
+    let centre = best.1;
+    eprintln!("water view at {centre}: {} pixels show water", best.0);
+    assert!(best.0 > 640 * 480 / 10, "a view with water ({})", best.0);
+    gpu.animate_water(&mut r, 0.0, centre).unwrap();
+    let normal = gpu
+        .draws
+        .iter()
+        .any(|d| d.light == render::LightPath::WaterNormal);
+    let high = table().look(GraphicsTier::High, Overrides::of(GraphicsTier::High), 0);
+    let medium = table().look(GraphicsTier::Medium, Overrides::of(GraphicsTier::Medium), 0);
+    assert_eq!(high.water, render::Water::Enhanced);
+    let classic = render::Look {
+        water: render::Water::Classic,
+        ..high
+    };
+    let name = dir.file_name().unwrap().to_string_lossy().into_owned();
+    for (view, offset) in [
+        ("steep", Vec3::new(0.0, 6.0, 4.0)),
+        ("grazing", Vec3::new(0.0, 1.5, 14.0)),
+    ] {
+        let camera = camera_at(centre, offset);
+        let mut frame = |r: &mut Renderer, look: &render::Look| {
+            gpu.apply_look(r, look);
+            r.render_frame(&camera, &gpu.draws, &[], gpu.clear, None)
+                .unwrap();
+            r.capture_rgba().unwrap().0
+        };
+        let before = frame(&mut r, &medium);
+        let enhanced = frame(&mut r, &high);
+        assert_eq!(r.water(), render::Water::Enhanced, "{name}: drawn");
+        let full = r.water_reflect_size();
+        let plain = frame(&mut r, &classic);
+        let back = frame(&mut r, &medium);
+        assert!(before == back, "{name} {view}: Medium is exact after High");
+        if let Some(out) = std::env::var_os("OPENBF_WATER_CAPTURE") {
+            for (tag, rgba) in [
+                ("medium", &before),
+                ("high", &enhanced),
+                ("high-classic", &plain),
+            ] {
+                let png = render::encode_png(rgba, 640, 480).unwrap();
+                let path = std::path::Path::new(&out).join(format!("{name}-{view}-{tag}.png"));
+                std::fs::write(path, png).unwrap();
+            }
+        }
+        let moved = enhanced
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(plain.as_chunks::<4>().0)
+            .filter(|(a, b)| a != b)
+            .count();
+        eprintln!(
+            "{name} {view}: Enhanced against Classic water at High: {moved} of {} pixels; \
+             PC reflection {normal}, its size at High {full:?}",
+            640 * 480
+        );
+        assert!(moved > 0, "{name} {view}: Enhanced water draws differently");
+        if normal {
+            assert_eq!(full, Some([640, 480]), "{name}: full-size reflection");
+        }
+    }
+    normal
+}
+
+/// PS2 bakes: flat water without the PC reflection.
+#[test]
+#[ignore = "requires a GPU adapter and the owned BF2 Dagobah, BF2 Naboo and BF1 Kashyyyk bakes"]
+fn look_high_enhanced_water_on_ps2_bakes() {
+    let root = crate::assets::baked_root();
+    for map in ["bf2_dag1", "bf2_nab2", "bf1_kas2"] {
+        assert!(!enhanced_water_on(&root.join(map)), "{map}: flat water");
+    }
+}
+
+/// An Xbox bake with the normal-mapped water and its planar reflection (the
+/// PC path): `OPENBF_WATER_REFLECT_BAKE=<map dir>`, for example
+/// `bake xbox <data root> <out> --maps bf2_dag1 --allow-gameplay-drift`.
+#[test]
+#[ignore = "requires a GPU adapter and OPENBF_WATER_REFLECT_BAKE"]
+fn look_high_enhanced_water_on_a_reflection_bake() {
+    let dir = std::env::var_os("OPENBF_WATER_REFLECT_BAKE").expect("OPENBF_WATER_REFLECT_BAKE");
+    assert!(
+        enhanced_water_on(std::path::Path::new(&dir)),
+        "the PC reflection drew"
+    );
+}
+
+/// Issue #198: High's ambient occlusion darkens only Lit models' ambient
+/// light. Aimed at a map's Lit draws in turn (4 m back and 1.5 m up), High
+/// draws differently from High without AO on at least one, and Medium after
+/// High is byte-exact. Each look draws two frames (AO reads the last one).
+#[test]
+#[ignore = "requires a GPU adapter and the owned BF2 Kashyyyk and BF1 Hoth bakes"]
+fn look_high_ao_darkens_lit_models_and_medium_is_exact_after() {
+    use crate::graphics_tier::{table, GraphicsTier, Overrides};
+    let high = table().look(GraphicsTier::High, Overrides::of(GraphicsTier::High), 0);
+    let medium = table().look(GraphicsTier::Medium, Overrides::of(GraphicsTier::Medium), 0);
+    assert!(high.ao != render::Ao::Off && medium.ao == render::Ao::Off);
+    let mut moved_any = 0;
+    for map in ["bf2_kas2", "bf1_hot1"] {
+        let root = crate::assets::baked_root();
+        let scene = crate::assets::load_scene(&root.join(map)).unwrap();
+        let mut r = Renderer::new_headless(640, 480).unwrap();
+        let mut gpu = upload_scene(&mut r, &scene).unwrap();
+        let lit: Vec<Vec3> = gpu
+            .draws
+            .iter()
+            .filter(|d| d.light == render::LightPath::Lit && d.layer == render::DrawLayer::Opaque)
+            .map(|d| d.model.w_axis.truncate())
+            .collect();
+        let mut best = 0usize;
+        for &at in lit.iter().step_by((lit.len() / 8).max(1)).take(8) {
+            let eye = at + Vec3::new(4.0, 1.5, 0.0);
+            let to = at - eye;
+            let camera = render::Camera {
+                position: eye,
+                yaw: (-to.x).atan2(-to.z),
+                pitch: (to.y / to.length()).asin(),
+                ..Default::default()
+            };
+            let mut frame = |r: &mut Renderer, look: &render::Look| {
+                gpu.apply_look(r, look);
+                for _ in 0..2 {
+                    r.render_frame(&camera, &gpu.draws, &[], gpu.clear, None)
+                        .unwrap();
+                }
+                r.capture_rgba().unwrap().0
+            };
+            let before = frame(&mut r, &medium);
+            let ao = frame(&mut r, &high);
+            let off = frame(
+                &mut r,
+                &render::Look {
+                    ao: render::Ao::Off,
+                    ..high
+                },
+            );
+            let back = frame(&mut r, &medium);
+            assert!(before == back, "{map}: Medium is exact after High");
+            let moved = ao
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(off.as_chunks::<4>().0)
+                .filter(|(a, b)| a != b)
+                .count();
+            best = best.max(moved);
+        }
+        eprintln!(
+            "{map}: {} Lit opaque draws; High with AO against without: most moved {best} of {}",
+            lit.len(),
+            640 * 480
+        );
+        moved_any = moved_any.max(best);
+    }
+    assert!(moved_any > 0, "AO darkens a Lit model");
 }

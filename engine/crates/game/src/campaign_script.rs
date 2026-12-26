@@ -388,6 +388,17 @@ impl Interp {
 
     // ---- calls
 
+    /// The translated function behind a registered callback. Different
+    /// closures for the same function can capture different arguments.
+    pub(crate) fn function_name(&self, value: &Value) -> Option<&str> {
+        let Value::Func(id) = value else {
+            return None;
+        };
+        let c = self.closures.get(id.0 as usize)?;
+        let script = self.units.get(usize::from(c.unit))?;
+        Some(&script.fns.get(c.func as usize)?.name)
+    }
+
     fn call(&mut self, host: &mut dyn Host, f: &Value, args: Vec<Value>) -> Ret {
         match f {
             Value::Func(id) => {

@@ -4,6 +4,12 @@ use render::{Camera, DrawCmd, LightPath, MeshData, Renderer, ShadowMesh};
 #[test]
 #[ignore = "requires a GPU adapter"]
 fn sun_shadows_project_rigid_and_posed_meshes() {
+    if crate::common::skipped_without("sun_shadows_project_rigid_and_posed_meshes", |r| {
+        r.set_sun_shadows(true);
+        r.current_look().sun_shadows
+    }) {
+        return;
+    }
     use render::{DrawLayer, SkinnedDrawCmd, SkinnedMeshData};
 
     let size = 256;
@@ -87,7 +93,13 @@ fn sun_shadows_project_rigid_and_posed_meshes() {
         let mut left = 0;
         let mut right = Vec::new();
         let mut interior = 0;
-        for (i, (b, s)) in base.as_chunks::<4>().0.iter().zip(shaded.as_chunks::<4>().0).enumerate() {
+        for (i, (b, s)) in base
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(shaded.as_chunks::<4>().0)
+            .enumerate()
+        {
             if b[0] > 150 && b[0] == b[1] && b[1] == b[2] && s[0] + 20 < b[0] {
                 if i as u32 % size < size / 2 {
                     left += 1;
@@ -179,7 +191,9 @@ fn sun_shadows_project_rigid_and_posed_meshes() {
     let base = render(&mut r, &world, false, 2.75);
     let shaded = render(&mut r, &world, true, 2.75);
     let overlap = base
-        .as_chunks::<4>().0.iter()
+        .as_chunks::<4>()
+        .0
+        .iter()
         .zip(shaded.as_chunks::<4>().0)
         .filter(|(b, s)| b[0] > 150 && b[0] == b[1] && b[1] == b[2] && s[0] + 20 < b[0])
         .map(|(b, s)| {
@@ -191,7 +205,9 @@ fn sun_shadows_project_rigid_and_posed_meshes() {
         .count();
     assert!(overlap > 200, "both overhangs should cast onto the scenery");
     let visible_body = base
-        .as_chunks::<4>().0.iter()
+        .as_chunks::<4>()
+        .0
+        .iter()
         .zip(shaded.as_chunks::<4>().0)
         .filter(|(b, _)| b[1] > 200 && b[0] < 150)
         .map(|(b, s)| {
@@ -200,7 +216,9 @@ fn sun_shadows_project_rigid_and_posed_meshes() {
         .count();
     assert!(visible_body > 100, "panel should be visible");
     let visible_cloth = base
-        .as_chunks::<4>().0.iter()
+        .as_chunks::<4>()
+        .0
+        .iter()
         .zip(shaded.as_chunks::<4>().0)
         .filter(|(b, _)| i16::from(b[2]) - i16::from(b[0]) > 25)
         .map(|(b, s)| {
@@ -353,6 +371,10 @@ fn capped_box_shadows_match_projected_plane_inside_and_outside() {
 fn a_box_does_not_flicker_under_its_own_shadow() {
     let n = 256;
     let mut r = Renderer::new_headless(n, n).unwrap();
+    // The shadow's depth test alone: FXAA blends the top's edge pixels with
+    // the side, so a side going dark shifted an edge pixel counted as top
+    // (Intel iGPU, eye 5: base [229, 148, 122], shadowed [244, 123, 123]).
+    crate::common::no_fxaa(&mut r);
     let quad = |r: &mut Renderer, positions: &[[f32; 3]; 4], normal: [f32; 3]| {
         r.add_mesh(&MeshData {
             positions,

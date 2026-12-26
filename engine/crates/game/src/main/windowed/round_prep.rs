@@ -8,8 +8,9 @@
 //!   change while the loading screen shows.
 //! - [`RoundJob::build`] runs on the loading worker after the scene parse:
 //!   the battle setup, the walk (`make_walk`, or every LAN peer's
-//!   `round_setup::build_round`), the sound library (loaded beside the walk
-//!   build, then decoded for the battle's levels), and the CPU-only battle
+//!   `round_setup::build_round`), the sound library (loaded and its takes
+//!   decoded beside the walk build, then completed for the battle's teams),
+//!   and the CPU-only battle
 //!   resources (foley, engine sounds, ambience, the feed, the effects
 //!   library and the weather), the last two groups side by side.
 //! - It is the same code the event thread ran before, on the same inputs,
@@ -24,7 +25,7 @@
 use super::BattleSetup;
 use anyhow::Result;
 use game::walk::WalkSim;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 /// What the round build reads (module rules).
@@ -58,6 +59,91 @@ pub(super) struct Extras {
     pub feed: game::event_feed::EventFeed,
     pub fx: game::fx::Fx,
     pub weather: Option<game::weather::Weather>,
+}
+
+/// The two laps of [`Extras::build`], in ms.
+pub(super) struct ExtrasLaps {
+    pub decode_ms: f64,
+    pub resources_ms: f64,
+}
+
+impl Extras {
+    /// The battle's CPU-only resources for `walk`: the sound library's
+    /// selection and decode on its own thread, beside the foley-free
+    /// resources, then the foley (it reads the bank's table). The loading
+    /// worker and the event thread's serial load both build them here.
+    pub fn build(
+        scene: &game::assets::Scene,
+        walk: &WalkSim,
+        setup: &BattleSetup,
+        mut sounds: Option<game::sounds::SoundLib>,
+        assets_dir: &Path,
+    ) -> (Extras, ExtrasLaps) {
+        let source_game = &scene.manifest.source_game;
+        // The bank's foley table comes with its selection.
+        let select = |sounds: &mut Option<game::sounds::SoundLib>| {
+            let t = Instant::now();
+            let mut table = None;
+            let preloaded = sounds.as_mut().map(|sl| {
+                table = sl.for_walk(&scene.dir, walk);
+                sl.preload()
+            });
+            (preloaded, table, ms(t))
+        };
+        let (decoded, rest) = std::thread::scope(|s| {
+            let decode = std::thread::Builder::new()
+                .name("loading-decode".into())
+                .spawn_scoped(s, || select(&mut sounds))
+                .ok();
+            let t = Instant::now();
+            let mut fx = game::fx::Fx::for_walk(assets_dir, &scene.dir, source_game, walk);
+            fx.set_water(&scene.manifest);
+            fx.set_scene_effects(scene);
+            let rest = (
+                game::engine_sound::EngineSounds::new(&scene.dir, walk),
+                game::ambience::Ambience::load(&scene.manifest, &scene.dir, &setup.classes_dir),
+                game::event_feed::EventFeed::for_walk(assets_dir, source_game, walk),
+                fx,
+                game::weather::Weather::load(
+                    &scene.manifest,
+                    assets_dir,
+                    &scene.dir,
+                    super::WEATHER_SEED,
+                ),
+                ms(t),
+            );
+            (decode.and_then(|h| h.join().ok()), rest)
+        });
+        // A failed decode thread decodes here, so the battle never plays a
+        // take it did not decode.
+        let (preloaded, foley_table, decode_ms) = match decoded {
+            Some(d) => d,
+            None => select(&mut sounds),
+        };
+        if let Some((n, bytes, ms)) = preloaded {
+            println!(
+                "sounds: {n} takes ready at load ({:.1} MB held, {ms:.0} ms)",
+                bytes as f64 / (1024.0 * 1024.0)
+            );
+        }
+        // Foley reads the bank's table, so it loads once the decode is in.
+        let foley = game::foley::Foley::load(&scene.dir, walk, foley_table);
+        let (engines, ambience, feed, fx, weather, resources_ms) = rest;
+        let laps = ExtrasLaps {
+            decode_ms,
+            resources_ms,
+        };
+        let extras = Extras {
+            sounds,
+            foley,
+            engines,
+            ambience,
+            feed,
+            fx,
+            weather,
+        };
+        (extras, laps)
+    }
 }
 
 /// The built round (module rules).
@@ -138,6 +224,7 @@ impl RoundJob {
     /// The whole CPU side (module rules).
     pub fn build(self, scene: &game::assets::Scene) -> Result<PreparedRound> {
         let started = Instant::now();
+        let _parsed = game::classdb::parsed::keep();
         let dir = scene.dir.clone();
         let load_sounds = || {
             let t = Instant::now();
@@ -156,10 +243,16 @@ impl RoundJob {
             )
             .map(|p| p.mission.sound)
             .unwrap_or_default();
-            let lib = game::sounds::SoundLib::load_with_fallback(&dir, &banks);
-            (lib, ms(t))
+            let mut lib = game::sounds::SoundLib::load_with_fallback(&dir, &banks);
+            let load_ms = ms(t);
+            // The bank's own takes need nothing of the walk, so they load
+            // beside its build; `Extras::build` adds what the teams bring.
+            if let Some(l) = lib.as_mut() {
+                l.preload();
+            }
+            (lib, load_ms)
         };
-        let (built, (mut sounds, sounds_load_ms)) = std::thread::scope(|s| {
+        let (built, (sounds, sounds_load_ms)) = std::thread::scope(|s| {
             let loader = std::thread::Builder::new()
                 .name("loading-sounds".into())
                 .spawn_scoped(s, load_sounds);
@@ -173,85 +266,18 @@ impl RoundJob {
         let (setup, walk) = built?;
         let walk_ms = ms(started);
         let rest = Instant::now();
-        let source_game = scene.manifest.source_game.clone();
-        let (decode, extras) = std::thread::scope(|s| {
-            let decode = std::thread::Builder::new()
-                .name("loading-decode".into())
-                .spawn_scoped(s, || {
-                    let t = Instant::now();
-                    // The bank's foley table comes with its selection.
-                    let mut table = None;
-                    let preloaded = sounds.as_mut().map(|sl| {
-                        table = sl.for_walk(&scene.dir, &walk);
-                        sl.preload()
-                    });
-                    (preloaded, ms(t), table)
-                })
-                .ok();
-            let t = Instant::now();
-            let mut fx = game::fx::Fx::for_walk(&self.assets_dir, &scene.dir, &source_game, &walk);
-            fx.set_water(&scene.manifest);
-            fx.set_scene_effects(scene);
-            let extras = (
-                game::engine_sound::EngineSounds::new(&scene.dir, &walk),
-                game::ambience::Ambience::load(&scene.manifest, &scene.dir, &setup.classes_dir),
-                game::event_feed::EventFeed::for_walk(&self.assets_dir, &source_game, &walk),
-                fx,
-                game::weather::Weather::load(
-                    &scene.manifest,
-                    &self.assets_dir,
-                    &scene.dir,
-                    super::WEATHER_SEED,
-                ),
-                ms(t),
-            );
-            let decode = match decode {
-                Some(h) => h.join().ok(),
-                None => None,
-            };
-            (decode, extras)
-        });
-        // A failed decode thread decodes here, so the battle never plays a
-        // take it did not decode.
-        let (preloaded, decode_ms, foley_table) = match decode {
-            Some(d) => d,
-            None => {
-                let t = Instant::now();
-                let mut table = None;
-                let p = sounds.as_mut().map(|sl| {
-                    table = sl.for_walk(&scene.dir, &walk);
-                    sl.preload()
-                });
-                (p, ms(t), table)
-            }
-        };
-        // Foley reads the bank's table, so it loads once the decode is in.
-        let foley = game::foley::Foley::load(&scene.dir, &walk, foley_table);
-        if let Some((n, bytes, ms)) = preloaded {
-            println!(
-                "sounds: {n} takes decoded at load ({:.1} MB, {ms:.0} ms)",
-                bytes as f64 / (1024.0 * 1024.0)
-            );
-        }
-        let (engines, ambience, feed, fx, weather, extras_ms) = extras;
+        let (extras, laps) = Extras::build(scene, &walk, &setup, sounds, &self.assets_dir);
         let laps = format!(
             "round_build_ms={walk_ms:.3} sounds_load_ms={sounds_load_ms:.3} \
-             sounds_decode_ms={decode_ms:.3} resources_ms={extras_ms:.3} \
-             overlap_wall_ms={:.3}",
+             sounds_decode_ms={:.3} resources_ms={:.3} overlap_wall_ms={:.3}",
+            laps.decode_ms,
+            laps.resources_ms,
             ms(rest)
         );
         Ok(PreparedRound {
             setup,
             walk: Box::new(walk),
-            extras: Box::new(Extras {
-                sounds,
-                foley,
-                engines,
-                ambience,
-                feed,
-                fx,
-                weather,
-            }),
+            extras: Box::new(extras),
             laps,
         })
     }
@@ -260,7 +286,6 @@ impl RoundJob {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
 
     fn job(map: &str, net: Option<(game::netplay::RoundSetup, u8)>) -> RoundJob {
         RoundJob {
@@ -324,10 +349,16 @@ mod tests {
                 println!("{map}: serial round build {:.1} ms", ms(t));
                 w
             };
+            // On a stack the size of the loading worker's, as the game runs it.
             let worker = std::thread::scope(|s| {
                 let j = j.clone();
                 let scene = &scene;
-                s.spawn(move || j.build(scene).unwrap()).join().unwrap()
+                std::thread::Builder::new()
+                    .stack_size(super::super::loading::WORKER_STACK)
+                    .spawn_scoped(s, move || j.build(scene).unwrap())
+                    .unwrap()
+                    .join()
+                    .unwrap()
             });
             println!("{map}: worker laps {}", worker.laps);
             assert_eq!(worker.walk.sim.tick, 0);
@@ -353,5 +384,119 @@ mod tests {
             assert_eq!(opening, serial_feed.round().opening_medals());
             assert_eq!(opening, Some(if lan { [0; 9] } else { medals }));
         }
+    }
+
+    /// The game's own loading worker (loading::Worker::spawn and its
+    /// stack) builds the round to the serial build's tick-0 hash. A debug
+    /// build's round frames overflow a spawned thread's default 2 MiB.
+    #[test]
+    fn the_loading_worker_builds_the_round_on_its_own_stack() {
+        let map = "bf2_kas2";
+        let dir = Path::new("../../assets_baked").join(map);
+        if !dir.is_dir() || !Path::new("../../missions").is_dir() {
+            eprintln!("skipped: {map} is not baked here");
+            return;
+        }
+        let mut worker =
+            super::super::loading::prepare_round(dir, "con".into(), Some(job(map, None))).unwrap();
+        let deadline = Instant::now() + std::time::Duration::from_secs(600);
+        let prepared = loop {
+            if let Some(result) = worker.poll() {
+                break result.unwrap();
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the loading worker never finished"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        let round = prepared.round.expect("a round job builds the round");
+        assert_eq!(round.walk.sim.tick, 0);
+        let (_, serial) = job(map, None).walk(&prepared.scene).unwrap();
+        assert_eq!(round.walk.sim.hash(), serial.sim.hash());
+        assert_eq!(round.walk.sim.static_digest(), serial.sim.static_digest());
+    }
+
+    /// A Galactic Conquest battle for `map` in `era`.
+    fn gc(map: &str, era: &str, sides: [&str; 2]) -> RoundJob {
+        let kind = if map.starts_with("spa") {
+            galactic::BattleKind::Space
+        } else {
+            galactic::BattleKind::Ground
+        };
+        let units = std::collections::BTreeSet::from(["soldier".to_owned(), "sniper".to_owned()]);
+        let mut j = job(&format!("bf2_{map}"), None);
+        j.row_armies = sides.map(str::to_owned);
+        j.era = Some(era.into());
+        if kind == galactic::BattleKind::Space {
+            j.mode = "ass".into();
+        }
+        j.gc_battle = Some(galactic::GcBattle {
+            kind,
+            body: map.into(),
+            site: None,
+            map: manifest::galactic::MapRef {
+                game: "bf2".into(),
+                code: map.into(),
+            },
+            sky_world: "tat".into(),
+            era_id: era.into(),
+            era_sides: sides.map(str::to_owned),
+            attacker: 0,
+            per_side_units: [units.clone(), units],
+            per_side_card: [None, None],
+            per_side_bonus: [None, None],
+            difficulty: galactic::GcDifficulty::Hard,
+            seed: 7,
+        });
+        j
+    }
+
+    /// The takes the worker holds (decoded partly before the teams are
+    /// known) and its walk are those of a serial load, in Galactic Conquest
+    /// battles too. END1 has no Clone Wars voice: the teams bring another
+    /// map's.
+    #[test]
+    fn a_galactic_battles_worker_holds_the_serial_takes() {
+        let root = Path::new("../../assets_baked");
+        for (map, era, sides) in [
+            ("nab2", "gcw", ["all", "imp"]),
+            ("end1", "cw", ["rep", "cis"]),
+            ("spa1", "gcw", ["all", "imp"]),
+        ] {
+            let dir = root.join(format!("bf2_{map}"));
+            if !dir.is_dir() || !Path::new("../../missions").is_dir() {
+                eprintln!("skipped: {map} is not baked here");
+                continue;
+            }
+            let j = gc(map, era, sides);
+            same_as_serial(&j, &dir);
+        }
+    }
+
+    fn same_as_serial(j: &RoundJob, dir: &Path) {
+        let (scene, _) = game::assets::load_battle_scene(dir, &j.mode).unwrap();
+        let (_, walk) = j.walk(&scene).unwrap();
+        let worker = std::thread::scope(|s| {
+            let job = j.clone();
+            std::thread::Builder::new()
+                .stack_size(super::super::loading::WORKER_STACK)
+                .spawn_scoped(s, || job.build(&scene).unwrap())
+                .unwrap()
+                .join()
+                .unwrap()
+        });
+        assert_eq!(worker.walk.sim.hash(), walk.sim.hash());
+        assert_eq!(worker.walk.sim.static_digest(), walk.sim.static_digest());
+        let pair = [j.row_armies[0].as_str(), j.row_armies[1].as_str()];
+        let banks =
+            game::mission::pick_for_era(&j.missions_dir, &j.name, &j.mode, pair, j.mission_era())
+                .map(|p| p.mission.sound)
+                .unwrap_or_default();
+        let mut serial = game::sounds::SoundLib::load_with_fallback(&scene.dir, &banks).unwrap();
+        serial.for_walk(&scene.dir, &walk);
+        serial.preload();
+        println!("{}: takes and bytes {:?}", j.name, serial.held());
+        assert_eq!(worker.extras.sounds.unwrap().held(), serial.held());
     }
 }

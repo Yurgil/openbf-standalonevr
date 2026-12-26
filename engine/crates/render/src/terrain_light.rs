@@ -230,7 +230,10 @@ impl Renderer {
         }
         let buf = t.params_buf.as_ref().expect("made above");
         self.queue.write_buffer(buf, 0, bytes);
-        if crate::resources::touch_cached(&mut t.dests, |d| (d.w, d.h) == (w, h)) {
+        let format = self.world.key.color;
+        if crate::resources::touch_cached(&mut t.dests, |d| {
+            (d.w, d.h, d.tex.format()) == (w, h, format)
+        }) {
             return;
         }
         let Some((ov, os)) = &t.omniproj else {
@@ -240,7 +243,7 @@ impl Renderer {
             &self.device,
             "terrain light destination",
             [w, h],
-            self.format,
+            format,
             wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
             &[],
         );
@@ -284,9 +287,8 @@ impl Renderer {
                 depth_or_array_layers: 1,
             },
         );
-        let mut pass =
-            crate::frame::continue_pass(encoder, view, depth_view, "terrain light pass");
-        pass.set_pipeline(&self.terrain_light_pipeline);
+        let mut pass = crate::frame::continue_pass(encoder, view, depth_view, "terrain light pass");
+        pass.set_pipeline(&self.world.terrain_light_pipeline);
         pass.set_bind_group(0, &self.globals_bg, &[]);
         pass.set_bind_group(1, &d.bg, &[]);
         pass.set_vertex_buffer(1, self.instance_buf.slice(..));

@@ -408,6 +408,37 @@ fn the_flow_reaches_instant_action_and_back() {
 }
 
 #[test]
+fn quest_main_menu_keeps_vr_options_selected_under_the_settings_page() {
+    let text = |_: &str, en: &str| en.to_owned();
+    let desktop = ShellMenus::new_for_platform(&text, false);
+    assert!(desktop.options.rows.iter().all(|r| r.id != RowId::VrOptions));
+    let mut m = ShellMenus::new_for_platform(&text, true);
+    m.profile_selected();
+    let confirm = press(|i| i.confirm = true);
+    m.main.focus = m.main.rows.iter().position(|r| r.id == RowId::Options).unwrap();
+    m.step(confirm, false, 0.1);
+    assert_eq!(m.page, Page::Options);
+    m.step(press(|i| i.up = true), false, 0.1);
+    assert_eq!(m.options.rows[m.options.focus].label, "VR Options");
+    m.on_page = 2.0;
+    let art = crate::hud_draw::frame_identity::art();
+    let font = art.menu_font(BUTTON_FONT).unwrap();
+    let [x0, y0, x1, y1] = stack_layout(font, &m.options).rows[m.options.focus];
+    let size = [1080.0, 810.0];
+    let screen = crate::spawn_draw::screen_at(size, crate::spawn_draw::Anchor::Centre);
+    let pointer = screen.map(glam::vec3((x0 + x1) * 0.5, (y0 + y1) * 0.5, 0.0));
+    assert_eq!(row_at(font, &m, pointer, size), Some(m.options.focus));
+    assert_eq!(
+        m.step(confirm, false, 0.1),
+        Some(ShellCommand::Settings(crate::menu::SettingsPage::Vr))
+    );
+    assert_eq!(m.page, Page::Options);
+    assert_eq!(m.options.rows[m.options.focus].id, RowId::VrOptions);
+    m.step(press(|i| i.back = true), false, 0.1);
+    assert_eq!(m.page, Page::Main);
+}
+
+#[test]
 fn controls_are_reachable_from_options() {
     let mut m = menus();
     m.page = Page::Options;

@@ -140,7 +140,11 @@ The launcher checks GitHub for a new release each time it starts.
 1. When a new version is out, the **Play** page shows "openbf vX.Y.Z is
    available". **What's new** lists the changes. To look again by hand, use
    **Check for updates** in **Options**.
-2. Press **Install**. It usually downloads only the files that changed.
+2. Press **Install**. It downloads only the files that changed, compressed,
+   and keeps the rest from the version you have. When most files changed,
+   it downloads the whole release instead, as that is then smaller. The
+   update from v0.2.0 always downloads the whole release (about 37 MB on
+   Linux). The game data you built is not touched in this step.
 3. When it says "Restart to finish", close the launcher and start it again.
    It shows what is new.
 4. Press **Play**.
@@ -149,7 +153,10 @@ The launcher checks GitHub for a new release each time it starts.
    - An update that changes the game's data shows **Update needs a rebuild**
      with a **Rebuild game** button. Play waits until you rebuild. Rebuilding
      reads your game files again and keeps your profiles, saves, mods and
-     texture packs. A game built by an older launcher asks for this once too.
+     texture packs. It bakes again only the parts of the game data that the
+     update changed and reuses the rest. A game built by v0.2.0 or older has
+     no record of its parts, so its first update to a newer version rebuilds
+     all of it once.
 
 Every update is signed and checked before it is installed. If a new version
 fails to start, the launcher goes back to the previous one on its own and

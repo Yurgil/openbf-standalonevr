@@ -7,13 +7,12 @@ pub mod collision_check;
 pub mod collision_cli;
 pub mod contact;
 pub mod fingerprint;
+pub mod fmath_exact;
 pub mod gpu_identity;
 pub mod input_stability;
 pub mod known;
 pub mod model_deps;
 pub mod probe;
-pub mod pynum;
-pub mod pyset;
 pub mod query_frame;
 pub mod scene;
 pub mod scene_surface;
@@ -27,33 +26,29 @@ pub mod terrain_deps_validate;
 #[cfg(test)]
 mod attach_tests;
 #[cfg(test)]
-mod commit2_tests;
+mod collision_tests;
 #[cfg(test)]
-mod commit3_tests;
+mod contact_tests;
 #[cfg(test)]
 mod fingerprint_tests;
 #[cfg(test)]
-mod input_tests;
-#[cfg(test)]
-mod port_fixtures;
-#[cfg(test)]
-mod qf_tests;
-#[cfg(test)]
-mod sweep_tests;
-#[cfg(test)]
-mod scene_tests;
-#[cfg(test)]
-mod collision_tests;
-#[cfg(test)]
-mod model_deps_tests;
+mod gate_receipt_tests;
 #[cfg(test)]
 mod gpu_bounds_tests;
 #[cfg(test)]
 mod identity_tests;
 #[cfg(test)]
-mod contact_tests;
+mod input_tests;
 #[cfg(test)]
-mod gate_receipt_tests;
+mod model_deps_tests;
+#[cfg(test)]
+mod port_fixtures;
+#[cfg(test)]
+mod qf_tests;
+#[cfg(test)]
+mod scene_tests;
+#[cfg(test)]
+mod sweep_tests;
 #[cfg(test)]
 mod terrain_deps_tests;
 #[cfg(test)]

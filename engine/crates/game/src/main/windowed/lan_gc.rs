@@ -82,10 +82,7 @@ impl App {
     /// slots (its first player is its own slot, each further player its
     /// local's). `None`: one player here (single player, a one-player LAN
     /// machine), whose merged menu presses drive the screens.
-    pub(super) fn gc_local_seats(
-        &self,
-        front: &FrontShell,
-    ) -> Option<GcLocalSeats> {
+    pub(super) fn gc_local_seats(&self, front: &FrontShell) -> Option<GcLocalSeats> {
         if front.menus.page != ui::shell_ps2::Page::GalacticConquest {
             return None;
         }
@@ -108,11 +105,7 @@ impl App {
             .map(|s| (s as u8, n.peer.local_slot))
             .into_iter()
             .collect();
-        ids.extend(
-            n.locals
-                .iter()
-                .filter_map(|l| Some((l.seat, l.slot?))),
-        );
+        ids.extend(n.locals.iter().filter_map(|l| Some((l.seat, l.slot?))));
         Some((party.clone(), ids))
     }
 
@@ -128,7 +121,7 @@ impl App {
             .map(super::lobby::common_content)
             .unwrap_or_default();
         let seats = self.host_gc_seats();
-        let save_dir = galactic::saves_dir(&game::profile::data_dir(), &self.profile.name);
+        let save_dir = galactic::saves_dir(&game::profile::data_dir(), &self.profile.gc_folder());
         match GcSession::load_from_assets(&self.assets_dir, false) {
             Ok(mut session) => {
                 let shared = gc_lan::installed_maps_from_content(&common);
@@ -182,6 +175,7 @@ impl App {
         if let Some(n) = self.netplay.as_mut() {
             n.lobby.roster_nav.release();
         }
+        self.close_overlays();
         self.screen = Screen::Shell;
         self.sync_grab();
     }
@@ -223,7 +217,7 @@ impl App {
 
     /// A Galactic Conquest request from guest machine `machine` (host).
     pub(super) fn gc_lan_request(&mut self, machine: u8, req: GcRequest) {
-        let save_dir = galactic::saves_dir(&game::profile::data_dir(), &self.profile.name);
+        let save_dir = galactic::saves_dir(&game::profile::data_dir(), &self.profile.gc_folder());
         let Some(gc) = self.active_gc.as_mut().filter(|g| g.is_lan_host()) else {
             return;
         };
@@ -271,7 +265,7 @@ impl App {
 
     /// A guest's player left: its seat goes, command passes on.
     pub(super) fn gc_lan_left(&mut self, slot: u8) {
-        let save_dir = galactic::saves_dir(&game::profile::data_dir(), &self.profile.name);
+        let save_dir = galactic::saves_dir(&game::profile::data_dir(), &self.profile.gc_folder());
         let Some(gc) = self.active_gc.as_mut().filter(|g| g.is_lan_host()) else {
             return;
         };
@@ -338,7 +332,7 @@ impl App {
         if in_round || !matches!(self.screen, Screen::Shell) {
             return;
         }
-        let save_dir = galactic::saves_dir(&game::profile::data_dir(), &self.profile.name);
+        let save_dir = galactic::saves_dir(&game::profile::data_dir(), &self.profile.gc_folder());
         let Some(gc) = self.active_gc.as_mut().filter(|g| g.is_lan_host()) else {
             return;
         };

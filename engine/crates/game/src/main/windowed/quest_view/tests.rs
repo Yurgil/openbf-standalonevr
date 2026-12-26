@@ -52,6 +52,7 @@ fn campaign_popup_cancels_a_held_charge_or_throw_until_the_next_press() {
                 mount: Default::default(),
             })),
             support_wrist: None,
+            extra_spread_mdeg: [0; 2],
             trigger_enabled: [true; 2],
         };
         let fire = if secondary { buttons::SECONDARY_FIRE } else { buttons::FIRE };

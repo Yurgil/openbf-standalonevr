@@ -24,6 +24,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
+use extensions::digest::sha256_hex;
 use manifest::galactic::{
     apply_layer_bodies, union_lanes, AiTuning, Anchor, Body, Card, CardHint, EraDef, GalaxyDef,
     GalaxyLayer, Lane, LaneEras, Retired, Scenario, SideDef, SiteMarker, SiteRole, SiteValues,
@@ -345,13 +346,6 @@ pub fn lanes_text(def: &GalaxyDef) -> String {
         .collect()
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
 /// The merged graph is the pinned one (`PINNED_LANES`, `PINNED_HOPS`).
 pub fn check_pinned(def: &GalaxyDef) -> Result<(), String> {
     let (all, cw, gcw, digest) = PINNED_LANES;
@@ -512,7 +506,12 @@ pub(crate) fn call_with_this(
 }
 
 /// Call `this.<field>(this)`.
-pub(crate) fn call_field(env: &mut EvalEnv, script: &str, this: usize, field: &str) -> Result<(), String> {
+pub(crate) fn call_field(
+    env: &mut EvalEnv,
+    script: &str,
+    this: usize,
+    field: &str,
+) -> Result<(), String> {
     let f = table(env, &LuaVal::Table(this))
         .and_then(|t| t.get_str(field).cloned())
         .ok_or_else(|| format!("{script}: no {field} function"))?;
@@ -581,7 +580,10 @@ pub(crate) fn strings(env: &EvalEnv, v: &LuaVal, what: &str) -> Result<Vec<Strin
 }
 
 /// A `{name = value}` table, keys as strings.
-pub(crate) fn by_name<'a>(t: &'a LuaTable, what: &str) -> Result<Vec<(&'a str, &'a LuaVal)>, String> {
+pub(crate) fn by_name<'a>(
+    t: &'a LuaTable,
+    what: &str,
+) -> Result<Vec<(&'a str, &'a LuaVal)>, String> {
     t.entries
         .iter()
         .map(|(k, v)| match k {

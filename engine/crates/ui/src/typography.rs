@@ -9,7 +9,7 @@
 //! (`typography::tests::menu_modules_take_text_styles_from_typography`)
 //! fails when a menu module hard-codes one.
 //!
-//! The one face is the shell's "BF2 Light" (`menu_gamefont_large / small /
+//! The shell's face is "BF2 Light" (`menu_gamefont_large / small /
 //! tiny`, three metric sets drawn from the same distance pages); a bake
 //! without it falls back to the disc's `gamefont_*`, which share its
 //! advances ([`crate::hud_draw::HudArt::menu_font`]). The native pass draws
@@ -435,6 +435,35 @@ pub fn egui_text(ctx: &egui::Context, style: &TextStyle, tint: Tint, text: &str)
 /// The gap between egui rows of `style`, in points.
 pub fn egui_line_gap(ctx: &egui::Context, style: &TextStyle) -> f32 {
     ((style.line - style.size).max(0.0) + 4.0) * points_per_unit(ctx)
+}
+
+/// The Quest HUD editor uses egui's proportional face at fractions of the
+/// full viewport height, even in a narrow per-eye view.
+pub(crate) mod hud_editor {
+    use egui::{Color32, FontId, RichText};
+
+    pub const ERROR_COLOR: Color32 = Color32::LIGHT_RED;
+    pub const PREVIEW_COLOR: Color32 = Color32::WHITE;
+
+    pub fn controls(height: f32) -> FontId {
+        FontId::proportional(height * 0.030)
+    }
+
+    pub fn title(height: f32, text: &str) -> RichText {
+        RichText::new(text)
+            .font(FontId::proportional(height * 0.042))
+            .strong()
+    }
+
+    pub fn help(height: f32, text: &str) -> RichText {
+        RichText::new(text)
+            .font(FontId::proportional(height * 0.020))
+            .color(Color32::LIGHT_GRAY)
+    }
+
+    pub fn preview(height: f32) -> FontId {
+        FontId::proportional(height * 0.025)
+    }
 }
 
 #[cfg(test)]

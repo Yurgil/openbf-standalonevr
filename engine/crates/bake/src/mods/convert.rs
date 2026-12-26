@@ -4,10 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, Context, Result};
+use extensions::mods::catalog::{SourceGame, SourcePlatform};
 use extensions::mods::{
     ModCacheMeta, ModMapSummary, ModMissionSummary, MOD_CACHE_SCHEMA_VERSION, MOD_CONVERTER_ID,
 };
-use extensions::mods::catalog::{SourceGame, SourcePlatform};
 use mungefs::addon::{read_core_locl, stock_world_rel, AddonWorldLoad};
 
 use super::addon_sides::{convert_addon_sides, LevelSides};
@@ -196,7 +196,7 @@ pub fn convert_mod_to_cache(opts: &ConvertOptions<'_>) -> Result<ConvertReport> 
             }
         }
     }
-    let mut written_libs: BTreeMap<String, String> = BTreeMap::new();
+    let mut written_libs: BTreeMap<String, WrittenLib> = BTreeMap::new();
     let mut levels: Vec<LevelSides> = Vec::new();
 
     let total_steps = groups.len().max(1);
@@ -223,17 +223,21 @@ pub fn convert_mod_to_cache(opts: &ConvertOptions<'_>) -> Result<ConvertReport> 
         // A mission on one of the game's own maps takes that world from the
         // player's PC copy, under the addon's layers.
         let stock_scratch = staging.join(STOCK_SCRATCH);
-        let (map_lvl, world_loads) =
-            match stock_worlds(original_lvl, &g.world_loads, opts.env, &stock_scratch) {
-                Ok(found) => found,
-                Err(e) => {
-                    warnings.push(format!(
+        let (map_lvl, world_loads) = match stock_worlds(
+            original_lvl,
+            &g.world_loads,
+            opts.env,
+            &stock_scratch,
+        ) {
+            Ok(found) => found,
+            Err(e) => {
+                warnings.push(format!(
                         "Map `{}` plays on one of the game's own maps, which needs the PC copy of Battlefront II set in the launcher ({e:#}); not converted.",
                         g.display_name
                     ));
-                    continue;
-                }
-            };
+                continue;
+            }
+        };
 
         let map_out = staging.join("assets").join(&g.map_key);
         let job = MapJob {
@@ -261,7 +265,11 @@ pub fn convert_mod_to_cache(opts: &ConvertOptions<'_>) -> Result<ConvertReport> 
         let key = reuse.key(&settings);
         let step = format!("map:{}", job.map_key);
         let kept = reuse.take(&step, key.as_ref());
-        let verb = if kept.is_some() { "Keeping unchanged" } else { "Converting" };
+        let verb = if kept.is_some() {
+            "Keeping unchanged"
+        } else {
+            "Converting"
+        };
         progress(
             opts.emit_progress,
             base_pct,
@@ -278,7 +286,13 @@ pub fn convert_mod_to_cache(opts: &ConvertOptions<'_>) -> Result<ConvertReport> 
                         warnings: found,
                         ..Default::default()
                     };
-                    reuse.record(&step, key, &staging, format!("assets/{}", g.map_key), &report);
+                    reuse.record(
+                        &step,
+                        key,
+                        &staging,
+                        format!("assets/{}", g.map_key),
+                        &report,
+                    );
                     warnings.extend(report.warnings);
                 }
                 Err(e) => {
@@ -313,59 +327,28 @@ pub fn convert_mod_to_cache(opts: &ConvertOptions<'_>) -> Result<ConvertReport> 
                     let key = pm.mission.script_name.to_ascii_lowercase();
                     match mission_scripts
                         .get(&key)
-                        .ok_or_else(|| anyhow::anyhow!("script chunk `{}` missing", pm.mission.script_name))
+                        .ok_or_else(|| {
+                            anyhow::anyhow!("script chunk `{}` missing", pm.mission.script_name)
+                        })
                         .and_then(|body| Ok(mungefs::lua50::ir::translate_bytes(body)?))
                     {
                         Ok(def) => {
-                            // Transitively translate any `ScriptCB_DoFile` helpers shipped in the mod's mission.lvl.
-                            let mut queue: std::collections::VecDeque<String> =
-                                def.do_files().into_iter().collect();
-                            let mut seen = std::collections::BTreeSet::new();
-                            while let Some(lib_name) = queue.pop_front() {
-                                let low = lib_name.to_ascii_lowercase();
-                                if !seen.insert(low.clone()) {
-                                    continue;
-                                }
-                                if !extensions::mods::is_safe_rel_token(&low) {
-                                    eprintln!("mod convert: skipping helper script with unsafe name {low:?}");
-                                    continue;
-                                }
-                                let Some(lib_body) = mission_scripts.get(&low) else {
-                                    continue;
-                                };
-                                if let Some(ron_name) = written_libs.get(&low) {
-                                    script_libs.push((low, ron_name.clone()));
-                                    continue;
-                                }
-                                match mungefs::lua50::ir::translate_bytes(lib_body) {
-                                    Ok(lib_def) => {
-                                        for dep in lib_def.do_files() {
-                                            queue.push_back(dep);
-                                        }
-                                        let ron_name = format!("{}__lib_{low}.ron", opts.namespace);
-                                        let lib_text =
-                                            ron::ser::to_string_pretty(&lib_def, crate::pretty())?;
-                                        std::fs::write(missions_dir.join(&ron_name), lib_text)?;
-                                        written_libs.insert(low.clone(), ron_name.clone());
-                                        script_libs.push((low, ron_name));
-                                    }
-                                    Err(e) => {
-                                        warnings.push(format!(
-                                            "Helper script `{lib_name}` for `{}` could not be translated ({e}).",
-                                            pm.mission.script_name
-                                        ));
-                                    }
-                                }
-                            }
+                            script_libs = helper_libs(
+                                &def,
+                                &pm.mission.script_name,
+                                &mission_scripts,
+                                &mut written_libs,
+                                &missions_dir,
+                                &opts.namespace,
+                                &mut warnings,
+                            )?;
                             script_ir = Some(def);
                         }
                         Err(e) => {
                             supported = false;
                             reason = Some(format!("Script translation failed: {e}"));
-                            warnings.push(format!(
-                                "Mission `{}` skipped: {e}",
-                                pm.mission.script_name
-                            ));
+                            warnings
+                                .push(format!("Mission `{}` skipped: {e}", pm.mission.script_name));
                         }
                     }
                 }
@@ -378,7 +361,8 @@ pub fn convert_mod_to_cache(opts: &ConvertOptions<'_>) -> Result<ConvertReport> 
                         Err(e) => {
                             supported = false;
                             reason = Some(e.to_string());
-                            warnings.push(format!("Mission `{}` skipped: {e}", pm.mission.script_name));
+                            warnings
+                                .push(format!("Mission `{}` skipped: {e}", pm.mission.script_name));
                         }
                     }
                 }
@@ -478,7 +462,11 @@ pub fn convert_mod_to_cache(opts: &ConvertOptions<'_>) -> Result<ConvertReport> 
         .collect();
     let key = reuse.key(&units_settings(&levels, &script_names));
     if let Some(report) = reuse.take("units", key.as_ref()) {
-        progress(opts.emit_progress, 81, "Keeping the maps' unchanged units...");
+        progress(
+            opts.emit_progress,
+            81,
+            "Keeping the maps' unchanged units...",
+        );
         warnings.extend(report.warnings);
     } else {
         let report = Replaced {
@@ -501,18 +489,35 @@ pub fn convert_mod_to_cache(opts: &ConvertOptions<'_>) -> Result<ConvertReport> 
     // Stock replacements: every active resource operation, translated onto
     // the stock bake's own outputs (`super::replace`).
     let replaced = if discovered.active_ops().next().is_some() {
-        let (pct_start, pct_end) = if groups.is_empty() { (10u8, 95u8) } else { (82u8, 95u8) };
+        let (pct_start, pct_end) = if groups.is_empty() {
+            (10u8, 95u8)
+        } else {
+            (82u8, 95u8)
+        };
         let key = reuse.key(&ron::to_string(&discovered.resource_ops)?);
         let kept = reuse.take("replacements", key.as_ref());
-        let verb = if kept.is_some() { "Keeping unchanged" } else { "Converting" };
-        progress(opts.emit_progress, pct_start, &format!("{verb} stock replacements..."));
+        let verb = if kept.is_some() {
+            "Keeping unchanged"
+        } else {
+            "Converting"
+        };
+        progress(
+            opts.emit_progress,
+            pct_start,
+            &format!("{verb} stock replacements..."),
+        );
         match kept {
             Some(report) => report,
             None => {
                 let abs: BTreeMap<String, PathBuf> = insp
                     .stock_override_lvls
                     .iter()
-                    .map(|o| (o.rel_path.to_ascii_lowercase().replace('\\', "/"), o.abs_path.clone()))
+                    .map(|o| {
+                        (
+                            o.rel_path.to_ascii_lowercase().replace('\\', "/"),
+                            o.abs_path.clone(),
+                        )
+                    })
                     .collect();
                 let report = super::replace::convert_replacements(
                     &discovered.resource_ops,
@@ -567,13 +572,21 @@ pub fn convert_mod_to_cache(opts: &ConvertOptions<'_>) -> Result<ConvertReport> 
                     continue;
                 }
                 let Some(surf) = tex.best() else { continue };
-                let Some(face) = surf.faces.first() else { continue };
-                let Some(mip0) = face.mips.first() else { continue };
+                let Some(face) = surf.faces.first() else {
+                    continue;
+                };
+                let Some(mip0) = face.mips.first() else {
+                    continue;
+                };
                 if mip0.rgba.len() != (surf.width * surf.height * 4) as usize {
                     continue;
                 }
                 let _ = std::fs::create_dir_all(&icons_dir);
-                let ktx = crate::ktx2w::write_rgba8(surf.width, surf.height, std::slice::from_ref(&mip0.rgba));
+                let ktx = crate::ktx2w::write_rgba8(
+                    surf.width,
+                    surf.height,
+                    std::slice::from_ref(&mip0.rgba),
+                );
                 if std::fs::write(icons_dir.join(format!("{name}.ktx2")), ktx).is_ok() {
                     has_shell_icons = true;
                 }
@@ -626,6 +639,59 @@ pub fn convert_mod_to_cache(opts: &ConvertOptions<'_>) -> Result<ConvertReport> 
         maps_baked,
         missions_written,
     })
+}
+
+/// A helper script already written: its file, and the helpers it loads itself.
+type WrittenLib = (String, Vec<String>);
+
+/// Translate the `ScriptCB_DoFile` helpers `def` loads, and those they load,
+/// from the mod's own mission.lvl. Answers (name, file) of each. `written`
+/// keeps the helpers earlier missions already wrote.
+fn helper_libs(
+    def: &manifest::script_ir::ScriptDef,
+    script_name: &str,
+    scripts: &BTreeMap<String, Vec<u8>>,
+    written: &mut BTreeMap<String, WrittenLib>,
+    missions_dir: &Path,
+    namespace: &str,
+    warnings: &mut Vec<String>,
+) -> Result<Vec<(String, String)>> {
+    let mut libs = Vec::new();
+    let mut queue: std::collections::VecDeque<String> = def.do_files().into();
+    let mut seen = BTreeSet::new();
+    while let Some(lib_name) = queue.pop_front() {
+        let low = lib_name.to_ascii_lowercase();
+        if !seen.insert(low.clone()) {
+            continue;
+        }
+        if !extensions::mods::is_safe_rel_token(&low) {
+            eprintln!("mod convert: skipping helper script with unsafe name {low:?}");
+            continue;
+        }
+        let Some(lib_body) = scripts.get(&low) else {
+            continue;
+        };
+        if let Some((ron_name, deps)) = written.get(&low) {
+            queue.extend(deps.iter().cloned());
+            libs.push((low, ron_name.clone()));
+            continue;
+        }
+        match mungefs::lua50::ir::translate_bytes(lib_body) {
+            Ok(lib_def) => {
+                let deps = lib_def.do_files();
+                queue.extend(deps.iter().cloned());
+                let ron_name = format!("{namespace}__lib_{low}.ron");
+                let lib_text = ron::ser::to_string_pretty(&lib_def, crate::pretty())?;
+                std::fs::write(missions_dir.join(&ron_name), lib_text)?;
+                written.insert(low.clone(), (ron_name.clone(), deps));
+                libs.push((low, ron_name));
+            }
+            Err(e) => warnings.push(format!(
+                "Helper script `{lib_name}` for `{script_name}` could not be translated ({e})."
+            )),
+        }
+    }
+    Ok(libs)
 }
 
 /// Import the mod's PC Galactic Conquest entry slots into
@@ -759,6 +825,70 @@ fn level_sides(group: &mungefs::addon::AddonMapGroup<'_>) -> LevelSides {
 mod tests {
     use super::*;
 
+    /// A compiled Lua 5.0 script that only runs `ScriptCB_DoFile` on each name.
+    fn doing_files(names: &[&str]) -> Vec<u8> {
+        let mut b = b"\x1bLua\x50\x01\x04\x04\x04\x06\x08\x09\x09\x08".to_vec();
+        b.extend(31415926.5f64.to_le_bytes());
+        // No source name, line 0, no upvalues or parameters, a stack of 16.
+        b.extend([0; 8]);
+        b.extend([0, 0, 0, 16]);
+        // No lines, locals or upvalue names.
+        b.extend([0; 12]);
+        b.extend((names.len() as u32 + 1).to_le_bytes());
+        for s in std::iter::once(&"ScriptCB_DoFile").chain(names) {
+            b.push(4);
+            b.extend((s.len() as u32 + 1).to_le_bytes());
+            b.extend(s.as_bytes());
+            b.push(0);
+        }
+        b.extend([0; 4]);
+        // GETGLOBAL R0, LOADK R1, CALL R0 with one argument; then RETURN.
+        let mut code: Vec<u32> = Vec::new();
+        for k in 1..=names.len() as u32 {
+            code.extend([5, 1 | (k << 6) | (1 << 24), 25 | (1 << 6) | (2 << 15)]);
+        }
+        code.push(27 | (1 << 15));
+        b.extend((code.len() as u32).to_le_bytes());
+        b.extend(code.iter().flat_map(|i| i.to_le_bytes()));
+        b
+    }
+
+    /// Two missions load helper A, which loads B, which loads A and C: both
+    /// list all three, though the second finds them already written.
+    #[test]
+    fn every_mission_lists_the_helpers_its_helpers_load() {
+        let dir = std::env::temp_dir().join(format!("openbf_helper_libs_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let scripts: BTreeMap<String, Vec<u8>> = [
+            ("a", doing_files(&["B"])),
+            ("b", doing_files(&["A", "C", "stock_helper"])),
+            ("c", doing_files(&[])),
+        ]
+        .map(|(n, b)| (n.to_owned(), b))
+        .into();
+        let mission = mungefs::lua50::ir::translate_bytes(&doing_files(&["A"])).unwrap();
+        assert_eq!(mission.do_files(), ["A"]);
+        let (mut written, mut warnings) = (BTreeMap::new(), Vec::new());
+        let mut libs = |name: &str| {
+            helper_libs(
+                &mission,
+                name,
+                &scripts,
+                &mut written,
+                &dir,
+                "mod_t",
+                &mut warnings,
+            )
+            .unwrap()
+        };
+        let want = ["a", "b", "c"].map(|n| (n.to_owned(), format!("mod_t__lib_{n}.ron")));
+        let (first, second) = (libs("t_con"), libs("t_ctf"));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(first, want);
+        assert_eq!(second, want);
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+
     #[test]
     fn converts_real_abr_addon_cleanly_without_touching_source() {
         // `OPENBF_ABR_ADDON` names a local copy of the ABR addon (`GameData/addon/ABR`).
@@ -808,7 +938,9 @@ mod tests {
             assert!(cache.join("missions").join(ron).is_file(), "missing {ron}");
         }
         assert_eq!(
-            report.meta.validate(&cache, &before, &report.meta.replacement_key),
+            report
+                .meta
+                .validate(&cache, &before, &report.meta.replacement_key),
             extensions::mods::ModCacheStatus::Ready
         );
 

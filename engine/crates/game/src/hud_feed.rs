@@ -290,6 +290,7 @@ pub fn hud_weapon(
 /// shows the settled HUD, not the first instant of its 3 s fade-in.
 const SETTLE_SECONDS: f32 = 10.0;
 
+#[derive(Default)]
 pub struct EyeMarkers {
     pub hints: Vec<ui::hud_tree::HintMarker>,
     pub lock: Option<ui::hud::HudLock>,
@@ -365,6 +366,10 @@ pub struct HudView {
     boxes: Vec<(usize, [f32; 4])>,
     /// The squad cross's parts of the last layout.
     squad: Vec<(ui::hud_squad::Part, [f32; 4], f32)>,
+    /// The bottom button prompts of the frame last laid out.
+    prompts: Vec<(ui::hud_draw::PromptPress, [f32; 4])>,
+    /// The Game Menu's, kept apart: other players' cells are laid out after it.
+    pause_prompts: Vec<(ui::hud_draw::PromptPress, [f32; 4])>,
     settled: bool,
     /// The reticle group's own layout, for [`HudView::paint_reticle`].
     reticle: ReticleLayout,
@@ -885,6 +890,17 @@ impl HudView {
         })
     }
 
+    /// The bottom button prompt under `point` (in the pixels of the frame last
+    /// laid out), so a click presses the button it names.
+    pub fn prompt_at(&self, point: [f32; 2]) -> Option<ui::hud_draw::PromptPress> {
+        ui::hud_draw::prompt_at(&self.prompts, point)
+    }
+
+    /// [`HudView::prompt_at`] for the Game Menu, in its own frame's pixels.
+    pub fn pause_prompt_at(&self, point: [f32; 2]) -> Option<ui::hud_draw::PromptPress> {
+        ui::hud_draw::prompt_at(&self.pause_prompts, point)
+    }
+
     /// Hit-test the title screen's rendered Start prompt.
     pub fn shell_prompt_at(
         &self,
@@ -1071,6 +1087,8 @@ impl HudView {
             eyes: Default::default(),
             boxes: Vec::new(),
             squad: Vec::new(),
+            prompts: Vec::new(),
+            pause_prompts: Vec::new(),
             settled: false,
             reticle: Default::default(),
             pause_art,
@@ -1239,6 +1257,44 @@ impl HudView {
         shown
     }
 
+    /// Update both layers together. Only request the per-eye passes for a
+    /// frame that actually prepared markers or has a visible damage flash.
+    #[allow(clippy::too_many_arguments)]
+    pub fn update_stereo(
+        &mut self,
+        model: &HudModel,
+        dt: f32,
+        size: [u32; 2],
+        viewport: ui::hud_draw::Viewport,
+        layout: Option<&ui::hud_layout::Layout>,
+        views: &[render::StereoView; 2],
+        markers: Option<&[EyeMarkers; 2]>,
+    ) -> bool {
+        self.feed(model, dt, Some([0.5, model.reticle_y]));
+        let (frame, damage_flash) = ui::hud_draw::draw_stereo_visor(
+            &self.hud,
+            &self.art,
+            size.map(|v| v as f32),
+            viewport,
+            layout,
+        );
+        self.install_frame(frame);
+        let empty;
+        let markers = match markers {
+            Some(markers) => markers,
+            None if damage_flash > 0.0 => {
+                empty = views.each_ref().map(|eye| EyeMarkers {
+                    size: [eye.rect[2], eye.rect[3]],
+                    ..Default::default()
+                });
+                &empty
+            }
+            None => return false,
+        };
+        self.update_eye_markers(markers, damage_flash);
+        true
+    }
+
     pub fn update_eye_markers(&mut self, markers: &[EyeMarkers; 2], damage_flash: f32) {
         for (eye, m) in self.eyes.iter_mut().zip(markers) {
             let frame = ui::hud_draw::draw_eye_markers(
@@ -1279,6 +1335,19 @@ impl HudView {
     pub fn update_in(&mut self, model: &HudModel, dt: f32, f: &ui::hud_draw::Frame) {
         self.feed(model, dt, Some([0.5, model.reticle_y]));
         let frame = ui::hud_draw::draw_in(&self.hud, &self.art, f);
+        self.install_frame(frame);
+    }
+
+    pub fn update_campaign_popup(
+        &mut self,
+        model: &HudModel,
+        popup: &ui::hud::HudPopup,
+        dt: f32,
+        size: [u32; 2],
+    ) {
+        self.feed(model, dt, None);
+        let frame =
+            ui::hud_draw::draw_campaign_popup(&self.hud, &self.art, size.map(|v| v as f32), popup);
         self.install_frame(frame);
     }
 
@@ -1408,6 +1477,7 @@ impl HudView {
             anim,
             size.map(|v| v as f32),
         ));
+        self.pause_prompts.clone_from(&self.prompts);
     }
 
     /// Lay the shell's page `menus` out for a `size` window (card BSHLA):
@@ -1500,6 +1570,7 @@ impl HudView {
         self.reticle_batch_start = frame.reticle_batch_start;
         self.boxes = frame.boxes;
         self.squad = frame.squad;
+        self.prompts = frame.prompts;
     }
 
     /// The round's end movie over black (`game::round_end::Phase::Movie`);

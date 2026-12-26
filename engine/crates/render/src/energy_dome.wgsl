@@ -115,6 +115,20 @@ fn tiling(uv: vec2<f32>, cell_px: f32, t: f32) -> vec2<f32> {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+    // Soft contact with the scene behind the shell, in view depth.
+    let d = textureLoad(scene_depth, vec2<i32>(in.clip.xy), 0);
+    let scene_w = p.depth.y / max(d - p.depth.x, 1e-7);
+    let gap = select(scene_w - in.view_w, 1e9, d <= 0.0);
+    return shade(in, smoothstep(0.0, 1.0, clamp(gap / p.shape.w, 0.0, 1.0)));
+}
+
+// No soft contact: for adapters that cannot load depth texels (OpenGL).
+@fragment
+fn fs_hard(in: VsOut) -> @location(0) vec4<f32> {
+    return shade(in, 1.0);
+}
+
+fn shade(in: VsOut, soft: f32) -> vec4<f32> {
     let grow = p.half_grow.w;
     let inside = p.eye.w > 0.5;
 
@@ -128,12 +142,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // From outside the far wall is seen through the near one; from inside
     // every ray meets one wall.
     let face = select(p.shape.z, 1.0, inside || ndv > 0.0);
-
-    // Soft contact with the scene behind the shell, in view depth.
-    let d = textureLoad(scene_depth, vec2<i32>(in.clip.xy), 0);
-    let scene_w = p.depth.y / max(d - p.depth.x, 1e-7);
-    let gap = select(scene_w - in.view_w, 1e9, d <= 0.0);
-    let soft = smoothstep(0.0, 1.0, clamp(gap / p.shape.w, 0.0, 1.0));
 
     // The hexagon tiling on the shell's own chart (one plane for the whole
     // shell, laid out by the game so cells keep their size and shape).
@@ -167,5 +175,22 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     ) * weight;
     let tint = mix(p.body.rgb, p.rim.rgb, clamp(fres + 0.6 * lines + front, 0.0, 1.0));
     let emissive = min(p.glow.x * (0.5 * fres + lines + 0.5 * lat.y + front), p.glow.y) * weight;
-    return vec4<f32>(tint * alpha + p.rim.rgb * emissive, alpha);
+    let add = tint * alpha + p.rim.rgb * emissive;
+    if HDR {
+        // As the world shader's `stored` draws a source-over blend.
+        let low = dome_encode(add + (1.0 - alpha) * 0.0100228);
+        let high = dome_encode(add + (1.0 - alpha) * 0.6038273);
+        let slope = dot(high - low, vec3<f32>(1.0 / 3.0)) / 0.7;
+        let base = mix(low - slope * 0.1, high - slope * 0.8, 0.25);
+        return vec4<f32>(max(base, vec3<f32>(0.0)), 1.0 - slope);
+    }
+    return vec4<f32>(add, alpha);
+}
+
+// The High tiers' HDR world (#198, `render::hdr`) stores display values and
+// has no hardware encoding.
+override HDR: bool = false;
+
+fn dome_encode(c: vec3<f32>) -> vec3<f32> {
+    return select(1.055 * pow(c, vec3<f32>(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3<f32>(0.0031308));
 }

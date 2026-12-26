@@ -22,6 +22,7 @@ pub(super) struct QuestView {
     trigger_armed: [bool; 2],
     cancel_pending: [bool; 2],
     pub(super) support_grip: SupportGrip,
+    pub(super) weapon_motion: super::quest_weapon::WeaponMotion,
     hand_status: Option<[bool; 2]>,
     timings: Vec<[f32; 4]>,
     last_size: Option<FrameSize>,
@@ -135,6 +136,7 @@ pub(super) fn infantry(
         eye_offsets: vis.and_then(|vis| vis.tracked_eye_offsets(walk)),
         weapons: [None; 2],
         support_wrist: None,
+        extra_spread_mdeg: [0; 2],
         trigger_enabled: [false; 2],
     };
     let eye = input.eye_origin(&walk.sim)?;
@@ -247,6 +249,7 @@ impl QuestView {
     pub(super) fn release_triggers(&mut self) {
         self.cancel_weapon_actions();
         self.support_grip.invalidate();
+        self.weapon_motion = Default::default();
     }
 
     fn cancel_weapon_actions(&mut self) {
@@ -309,6 +312,8 @@ impl QuestView {
         world: (u32, u32),
         stereo: bool,
         scale: f32,
+        samples: u32,
+        anisotropy: u16,
         timings_ms: [f32; 4],
         stick_turn: bool,
         gpu_samples: Option<[render::GpuEyeSample<'_>; 2]>,
@@ -324,7 +329,7 @@ impl QuestView {
             self.reset_gpu_timings(gpu_samples);
             self.last_size = Some(size);
             game::android_log(&format!(
-                "Quest raster {mode} atlas={}x{} view={width}x{height} world={world_width}x{world_height} scale={scale:.2}",
+                "Quest raster {mode} atlas={}x{} view={width}x{height} world={world_width}x{world_height} scale={scale:.2} MSAA={samples}x anisotropy={anisotropy}x",
                 atlas.0, atlas.1,
             ));
             return;

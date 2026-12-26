@@ -379,7 +379,7 @@ fn marker_target(w: &World, sim: &Sim, name: &str, a: &[Value]) -> Option<MarkTa
 }
 
 /// BF2 team → sim team.
-fn sim_team(v: &Value) -> Option<u8> {
+pub(crate) fn sim_team(v: &Value) -> Option<u8> {
     bf2_team(v)?.checked_sub(1)
 }
 
@@ -410,7 +410,7 @@ impl Host for Ctx<'_> {
             return one(Value::Num(0.0));
         }
         if let Some((kind, by)) = handler_kind(name) {
-            return self.register(kind, by, args);
+            return self.register(it, kind, by, args);
         }
         if let Some(kind) = release_kind(name) {
             if let Value::Ud(Ud::Handler(h)) = arg(args, 0) {
@@ -445,7 +445,7 @@ fn is_query(name: &str) -> bool {
 }
 
 impl Ctx<'_> {
-    fn register(&mut self, kind: EventKind, by: &str, args: &[Value]) -> Ret {
+    fn register(&mut self, it: &Interp, kind: EventKind, by: &str, args: &[Value]) -> Ret {
         let func = arg(args, 0).clone();
         let key = arg(args, 1);
         let filter = match (kind, by) {
@@ -480,6 +480,11 @@ impl Ctx<'_> {
                 _ => Filter::Any,
             },
         };
+        if let (EventKind::EnterRegion, Filter::Region(r)) = (kind, &filter) {
+            if self.w.knightfall() && it.function_name(&func) == Some("SetupAmbushTrigger.1") {
+                self.w.retire_ambushes(it, Some(*r));
+            }
+        }
         self.w.handlers.push(Handler {
             kind,
             filter,

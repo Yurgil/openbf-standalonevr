@@ -448,7 +448,12 @@ pub fn target_in(
 
 /// The row under the pointer, for hover focus: the row a click there
 /// would pick (none over a class tab).
-pub fn hover_row(m: &MenuModel, anim: &Animation, point: [f32; 2], size: [f32; 2]) -> Option<usize> {
+pub fn hover_row(
+    m: &MenuModel,
+    anim: &Animation,
+    point: [f32; 2],
+    size: [f32; 2],
+) -> Option<usize> {
     match target(m, anim, point, size)? {
         Target::Row(row) | Target::Step { row, .. } => Some(row),
         Target::ClassTab(_) => None,
@@ -721,6 +726,41 @@ mod help_fit_tests {
         let x0 = (CENTRE_X - 0.5 * bar - 64.0).max(l);
         let x1 = (CENTRE_X + 0.5 * bar + 64.0).min(r);
         x1 - x0 - 2.0 * TEXT_INSET
+    }
+
+    #[test]
+    fn quest_vr_options_fit_and_both_toggles_respond_to_the_pointer() {
+        use menu::{MenuAction, PausePage, Row, SettingsPage};
+        let font = crate::shell_ia::tests::small_font();
+        for size in [[1080.0, 810.0], [1920.0, 1080.0]] {
+            for stereo in [false, true] {
+                let mut model = MenuModel {
+                    page: Some(PausePage::Settings(SettingsPage::Vr)),
+                    quest_stereo: Some(stereo),
+                    quest_weapon_motion: true,
+                    ..Default::default()
+                };
+                let anim = Animation::default();
+                let screen = menu_screen_in(full(size));
+                let view = menu::stack_view(&model);
+                let layout = Layout::new(&view, &anim, None, &screen, size);
+                assert_eq!(layout.shown, layout.rows);
+                for (i, row) in menu::rows(&model).into_iter().enumerate() {
+                    if let Some(help) = menu::row_help(&model, row) {
+                        assert!(typography::wrap(&font, &BODY, &help, help_room(size)).len() <= 2, "{help}");
+                    }
+                    let action = match row {
+                        Row::QuestStereo => MenuAction::SetQuestStereo(!stereo),
+                        Row::QuestWeaponMotion => MenuAction::SetQuestWeaponMotion(false),
+                        _ => continue,
+                    };
+                    let [l, t, r, b] = layout.row(i);
+                    let pointer = screen.map(Vec3::new((l + r) * 0.5, (t + b) * 0.5, 0.0));
+                    let hit = target(&model, &anim, pointer, size).unwrap();
+                    assert_eq!(click(&mut model, &anim, hit).1, vec![action]);
+                }
+            }
+        }
     }
 
     /// A screen row's help on the Splitscreen page with three or four seated wraps to two lines

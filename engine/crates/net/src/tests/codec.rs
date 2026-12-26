@@ -534,7 +534,7 @@ fn wire_codec_never_transmits_or_retains_tracked_vr_inputs() {
 }
 
 #[test]
-fn rejects_legacy_quest_headers_before_decoding_chunks() {
+fn rejects_legacy_quest_protocols_before_decoding_chunks() {
     let header = Header {
         protocol: PROTOCOL,
         conn: 1,

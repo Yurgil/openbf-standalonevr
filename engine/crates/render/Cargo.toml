@@ -16,7 +16,7 @@ thiserror = { workspace = true }
 serde = { workspace = true }
 
 [features]
-# Test hooks only (`Renderer::acquire_delay`); the game never enables it.
+# Test hooks for render and game tests, including scene upload counts.
 test-support = []
 
 [dev-dependencies]

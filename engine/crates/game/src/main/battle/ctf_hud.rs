@@ -376,6 +376,7 @@ pub(crate) fn objective_marker_texture(r: &mut render::Renderer) -> Option<rende
         uv_scale: [1.0, 1.0],
         label: Some("objective marker fallback"),
         blocks: None,
+        display_bytes: false,
     })
     .ok()
 }
@@ -809,6 +810,55 @@ mod tests {
         let mut turned = camera;
         turned.yaw += std::f32::consts::PI;
         assert!(flag_timers(&walk, 16.0 / 9.0, Some((&turned, 16.0 / 9.0))).is_empty());
+    }
+
+    #[test]
+    fn quest_chase_and_turret_project_in_each_eyes_asymmetric_frustum() {
+        use core::vehicle::{SeatKind, VehicleKind, VehicleSpec};
+        let feed = game::event_feed::EventFeed::default();
+        for turret in [false, true] {
+            let (mut walk, team, _, _) = two_flag_walk();
+            walk.sim.unit_mut(walk.player).unwrap().first_person = false;
+            if turret {
+                let h = walk.sim.spawn_vehicle(&VehicleSpec {
+                    kind: VehicleKind::Turret,
+                    class: 0,
+                    home_team: Some(team),
+                    neutral_when_empty: false,
+                    spawn_pad: None,
+                    pos: glam::Vec3::ZERO,
+                    yaw: 0.0,
+                    max_health: 100.0,
+                    health_type: core::weapon::HealthType::Vehicle,
+                    seats: vec![SeatKind::Gunner(0)],
+                });
+                assert!(walk.sim.seat_unit(walk.player, h, 0));
+            }
+            let base = walk.camera();
+            let anchor = base.position + base.forward() * 12.0 + base.right() * 2.0;
+            walk.sim.ctf.as_mut().unwrap().flags[usize::from(1 - team)].current_pos = anchor;
+            for (i, sign) in [-1.0, 1.0].into_iter().enumerate() {
+                let shift = sign * 0.06;
+                let eye = render::StereoView {
+                    camera: base.eye(
+                        base.position + base.right() * (sign * 0.032),
+                        base.orientation() * glam::Quat::from_rotation_y(0.15),
+                        [-0.8 + shift, 0.8 + shift, 0.82, -0.76],
+                    ),
+                    rect: [1680 * i as u32, 0, 1680, 1760],
+                };
+                let markers = super::super::stereo_markers(&walk, &feed, &eye);
+                let m = markers
+                    .hints
+                    .iter()
+                    .find(|m| m.flag && m.on_screen)
+                    .unwrap();
+                let p = eye.camera.view_proj(1680.0 / 1760.0).project_point3(anchor);
+                assert_eq!(markers.size, [1680, 1760]);
+                assert!((m.ndc[0] - p.x).abs() * 840.0 < 0.01);
+                assert!((m.ndc[1] + p.y).abs() * 880.0 < 0.01);
+            }
+        }
     }
 
     #[test]

@@ -70,9 +70,11 @@ pub struct TouchSample {
     pub active_buttons: u32,
     pub focused: u32,
     y_change_time_ns: i64,
+    x_change_time_ns: i64,
+    r3_change_time_ns: i64,
 }
 
-const _: () = assert!(std::mem::size_of::<TouchSample>() == 40);
+const _: () = assert!(std::mem::size_of::<TouchSample>() == 56);
 
 impl TouchSample {
     // Touch sensors are excluded from loading and neutral rearm checks.
@@ -99,6 +101,14 @@ impl TouchSample {
     /// Latest observed change in the OpenXR clock, or none for inactive input.
     pub fn y_changed_at_ns(self) -> Option<i64> {
         (self.y_change_time_ns != 0).then_some(self.y_change_time_ns)
+    }
+
+    pub fn x_changed_at_ns(self) -> Option<i64> {
+        (self.x_change_time_ns != 0).then_some(self.x_change_time_ns)
+    }
+
+    pub fn r3_changed_at_ns(self) -> Option<i64> {
+        (self.r3_change_time_ns != 0).then_some(self.r3_change_time_ns)
     }
 
     pub fn pressed(self, button: Button) -> bool {

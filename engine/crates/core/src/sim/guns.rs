@@ -58,6 +58,11 @@ pub struct SeatLook {
     pub barrel: Vec3,
 }
 
+/// [ours] A seat gun's fire lag (`Sim::drive_seat_gun`): its look before
+/// the tick's turn, the look drawn (None: the tick's own) and the share of
+/// the turn drawn (`PadState::fire_share`).
+pub(super) type SeatLag = ((f32, f32), Option<(f32, f32)>, f32);
+
 impl Sim {
     /// `u`'s seat gun as it stands, or `None` for a seat with no gun.
     pub fn seat_look(&self, u: UnitHandle) -> Option<SeatLook> {
@@ -412,10 +417,29 @@ impl Sim {
         eye + dir * t
     }
 
+    /// [`Sim::seat_gun_with`] with no fire lag (the tests' step 4).
+    #[cfg(test)]
+    pub(super) fn seat_gun(
+        &mut self,
+        i: usize,
+        p: &PadState,
+        rows: &[crate::skill::Difficulty; 4],
+    ) {
+        self.seat_gun_with(i, p, rows, None);
+    }
+
     /// Step 4, for a rider: move its seat's look and aimer and fire the
     /// seat's weapons (FIRE the first, SECONDARY_FIRE the second). A bot's
     /// pad is its think's (`ai::gunner`).
-    pub(super) fn seat_gun(&mut self, i: usize, p: &PadState) {
+    /// `rows` are the teams' tiers ([`Sim::skill_rows`]), read once per pass;
+    /// `lag` a human's fire lag ([`SeatLag`]).
+    pub(super) fn seat_gun_with(
+        &mut self,
+        i: usize,
+        p: &PadState,
+        rows: &[crate::skill::Difficulty; 4],
+        lag: Option<SeatLag>,
+    ) {
         let ai = match self.units[i].controller {
             Controller::Player { .. } => false,
             Controller::Ai => true,
@@ -440,11 +464,15 @@ impl Sim {
             let tow = self.weapon_classes.get(class)?.ordnance.tow?;
             self.tow_leg_aim(h, &self.seat_look(h)?, tow)
         });
-        self.drive_seat_gun(m, g, p, Some(i), bot_aim);
+        // On foot's D9 spread multiplier for a bot (step 4).
+        let spread = ai.then(|| self.skill_with(&self.units[i], rows).spread_mult);
+        self.drive_seat_gun(m, g, p, Some(i), bot_aim, spread, lag);
     }
 
     /// Shared mounted weapon path: an occupied seat or a self-piloted building.
     /// An autonomous gun has no soldier and credits no fabricated player.
+    /// `ai_spread_mult` is a bot driver's skill spread, None for anyone else.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn drive_seat_gun(
         &mut self,
         m: crate::vehicle::Mount,
@@ -452,6 +480,8 @@ impl Sim {
         p: &PadState,
         driver: Option<usize>,
         bot_aim: Option<Vec3>,
+        ai_spread_mult: Option<f32>,
+        lag: Option<SeatLag>,
     ) {
         let h = driver.map_or(
             UnitHandle {
@@ -484,26 +514,18 @@ impl Sim {
         // controllable's E+0x50c / +0x510, re-walker §3 I7-I15), which its
         // integrator moved this tick; the aimer then follows it.
         let a = g.aimer;
-        let rx = PadState::axis(p.rx);
-        let ry = PadState::axis(p.ry);
         let walker = g.pilot && self.vehicles[vi].kind == VehicleKind::Walker;
         let flyer = g.pilot && self.vehicles[vi].kind == VehicleKind::Flyer;
-        if let Some(t) = self.seat_turn(&g, st.zoom, ai) {
-            (st.look, st.rate) = t.step(st.look, st.rate, (rx, ry), dt);
-        } else if walker {
+        let turn = g.turn.is_some();
+        if !turn && walker {
             let w = &self.vehicles[vi].walker;
             st.look = (w.aim_yaw, w.aim_pitch);
-        } else if flyer {
+        } else if !turn && flyer {
             // The pilot looks along the untilted craft frame, not a second
             // independently accumulated pitch (B1 FUN_001dbbd8, B2 FUN_00209758).
             st.look = (0.0, self.vehicles[vi].flyer.tilt_pitch);
         } else {
-            st.look.0 = if g.pilot {
-                0.0
-            } else {
-                (st.look.0 - rx * a.yaw_rate * dt).clamp(a.yaw[0], a.yaw[1])
-            };
-            st.look.1 = (st.look.1 + ry * a.pitch_rate * dt).clamp(a.pitch[0], a.pitch[1]);
+            (st.look, st.rate) = self.seat_stick_look(&g, st.look, st.rate, st.zoom, p, ai);
         }
         if p.has_look() && !walker && !flyer && !g.follows_owner {
             st.look = super::look::seat_look(&g, st.look, p.look(), st.zoom);
@@ -513,6 +535,17 @@ impl Sim {
             // its angles (B2 `FUN_0026cea0` B2:188899): the walker's aim.
             let w = &self.vehicles[vi].walker;
             st.look = (w.aim_yaw, w.aim_pitch);
+        }
+        // [ours] A human's lagged fire edge (`step/fire.rs`): the look the
+        // window drew when it was made, put back to the tick's own after
+        // the shots.
+        let own_look = st.look;
+        if let Some((from, drawn, k)) = lag {
+            let to = drawn.unwrap_or(st.look);
+            st.look = (
+                from.0 + gun::wrap(to.0 - from.0) * k,
+                from.1 + (to.1 - from.1) * k,
+            );
         }
 
         // The camera ray and the aimer (zoomed, from the zoomed eye). A bot
@@ -590,10 +623,6 @@ impl Sim {
         });
         let (infinite_cheat, no_reload_cheat) =
             driver.map_or((false, false), |i| self.ammo_cheats(i));
-        // On foot's D9 spread multiplier and the fairness record (step 4).
-        let ai_spread_mult = driver
-            .filter(|_| ai)
-            .map(|i| self.skill_of(&self.units[i]).spread_mult);
         let free_burst = g.pilot && self.vehicles[vi].flyer.ai.fire_held;
         let armed_target = g
             .pilot
@@ -754,6 +783,17 @@ impl Sim {
                     fixed: fixed_guns,
                 }
                 .line(k, w, turn);
+                // OURS, measure: mouse pilots' hit share against a pad's. A mouse
+                // pilot's shot near a lead point goes to it.
+                let bend = driver
+                    .filter(|_| fixed_guns && p.mouse_aim())
+                    .map(|i| self.handle(i))
+                    .and_then(|h| {
+                        let c = &self.weapon_classes[w.class];
+                        self.flyer_shot_assist(m.vehicle, h, c, (origin, fwd))
+                    })
+                    .map_or(Quat::IDENTITY, |to| super::flyer_assist::turn_onto(fwd, to));
+                let (fwd, right, up) = (bend * fwd, bend * right, bend * up);
                 let beam_seat = super::beam::SeatBeam {
                     mount: m,
                     weapon: k as u8,
@@ -879,7 +919,55 @@ impl Sim {
                 }
             }
         }
+        if lag.is_some() {
+            st.look = own_look;
+            if g.turn.is_some() {
+                st.aim = g.aim_of(st.look, st.rel);
+            }
+        }
         self.vehicles[vi].guns[seat] = Some(st);
+    }
+
+    /// The look a seat's stick turns `look` to in one tick: a building
+    /// turret's turn law (its rate kept in `rate`), else the stick at the
+    /// aimer's rates inside its limits (a pilot's yaw held at 0).
+    pub(super) fn seat_stick_look(
+        &self,
+        g: &GunSetup,
+        look: (f32, f32),
+        rate: (f32, f32),
+        zoom: Option<f32>,
+        p: &PadState,
+        ai: bool,
+    ) -> ((f32, f32), (f32, f32)) {
+        let dt = TICK_DT;
+        let (rx, ry) = (PadState::axis(p.rx), PadState::axis(p.ry));
+        if let Some(t) = self.seat_turn(g, zoom, ai) {
+            return t.step(look, rate, (rx, ry), dt);
+        }
+        let a = g.aimer;
+        let yaw = if g.pilot {
+            0.0
+        } else {
+            (look.0 - rx * a.yaw_rate * dt).clamp(a.yaw[0], a.yaw[1])
+        };
+        let pitch = (look.1 + ry * a.pitch_rate * dt).clamp(a.pitch[0], a.pitch[1]);
+        ((yaw, pitch), rate)
+    }
+
+    /// [ours] Where `u`'s seat camera ray meets the world now: the point its
+    /// gun's aimer lays the shot on, and the drawn reticle's point. Reads
+    /// only; `None` on foot and in a seat with no gun.
+    pub fn seat_aim_point(&self, u: UnitHandle) -> Option<Vec3> {
+        let m = self.unit(u)?.mount?;
+        let l = self.seat_look(u)?;
+        let riders: Vec<UnitHandle> = self
+            .vehicle(m.vehicle)?
+            .seats
+            .iter()
+            .filter_map(|s| s.occupant)
+            .collect();
+        Some(self.aim_point(l.eye, l.view, &riders, m.vehicle))
     }
 }
 

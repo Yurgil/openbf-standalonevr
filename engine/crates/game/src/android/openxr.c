@@ -19,8 +19,8 @@
 enum {
     SCREEN_ASPECT_WIDTH = 16, SCREEN_ASPECT_HEIGHT = 9,
     FLAT_SCALE = 120, BASELINE_SCALE = 80, EYE_COUNT = 2,
-    // Measure: real eye raster and frame intervals in a Quest 3 battle.
-    TARGET_EYE_SIZE = 1664,
+    // Quest 3 stereo target, bounded by the runtime's per-eye and atlas sizes.
+    TARGET_EYE_WIDTH = 1680, TARGET_EYE_HEIGHT = 1760,
 };
 enum { SUBMIT_NONE, SUBMIT_FLAT, SUBMIT_STEREO };
 enum {
@@ -37,9 +37,11 @@ typedef struct {
     uint32_t active_buttons;
     uint32_t focused;
     XrTime y_change_time_ns;
+    XrTime x_change_time_ns;
+    XrTime r3_change_time_ns;
 } TouchSample;
 
-_Static_assert(sizeof(TouchSample) == 40, "TouchSample ABI does not match Rust");
+_Static_assert(sizeof(TouchSample) == 56, "TouchSample ABI does not match Rust");
 
 // Matches XrView in openxr.rs. The rectangles are top-left Android Surface pixels.
 typedef struct {
@@ -192,6 +194,8 @@ static void sample_actions(OpenBfXr *xr, TouchSample *sample) {
                 if (state.currentState) sample->buttons |= 1u << i;
                 // The runtime's last physical change estimate, not the frame time.
                 if (i == Y) sample->y_change_time_ns = state.lastChangeTime;
+                if (i == X) sample->x_change_time_ns = state.lastChangeTime;
+                if (i == RIGHT_CLICK) sample->r3_change_time_ns = state.lastChangeTime;
             }
         }
     }
@@ -324,8 +328,8 @@ static bool make_compact_surface(OpenBfXr *xr, JNIEnv *env) {
 }
 
 static void choose_eye_size(OpenBfXr *xr, XrSystemId system, const XrSystemGraphicsProperties *limits) {
-    xr->eye_width = min_u32(TARGET_EYE_SIZE, limits->maxSwapchainImageWidth / EYE_COUNT);
-    xr->eye_height = min_u32(TARGET_EYE_SIZE, limits->maxSwapchainImageHeight);
+    xr->eye_width = min_u32(TARGET_EYE_WIDTH, limits->maxSwapchainImageWidth / EYE_COUNT);
+    xr->eye_height = min_u32(TARGET_EYE_HEIGHT, limits->maxSwapchainImageHeight);
     XrViewConfigurationView eyes[EYE_COUNT];
     for (uint32_t i = 0; i < EYE_COUNT; i++) eyes[i] = (XrViewConfigurationView){ .type = XR_TYPE_VIEW_CONFIGURATION_VIEW };
     uint32_t count = 0;

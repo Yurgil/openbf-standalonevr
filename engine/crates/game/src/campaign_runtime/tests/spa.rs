@@ -1193,15 +1193,26 @@ fn spa4g_c_gunship_spawns_cis_droids_in_imperial_hangar() {
         walk.sim.vehicle(gunship_handle).is_some(),
         "cis_gunship must still be alive in the hangar (last phase={gunship_phase_after:?}, last pos={gunship_pos_after:?}, start pos={gunship_pos:?})"
     );
-    // Taking off disables the CommandFlyer's spawn post (BF2 FUN_00352cf8 / FUN_00352ee0).
+    // Takeoff closes the exterior nodes (BF2 FUN_00352cf8 / FUN_00352ee0).
+    // The human can still choose a seat on the friendly ship.
+    let post = core::unit::SpawnPost::Walker(gunship_handle);
+    let choices = |sim: &core::sim::Sim, team| {
+        sim.player_spawn_posts(team)
+            .iter()
+            .filter(|p| p.0 == post)
+            .count()
+    };
     walk.sim.vehicle_mut(gunship_handle).unwrap().flyer.phase =
         core::vehicle::flyer::FlightPhase::Flying;
     assert!(
         walk.sim
             .command_walkers(1)
             .all(|(h, _)| h != gunship_handle),
-        "a flying CommandFlyer must not be an eligible spawn post"
+        "a flying CommandFlyer must not spawn infantry in space"
     );
+    assert!(walk.sim.spawn_post_nodes(1, post).is_empty());
+    assert_eq!(choices(&walk.sim, 1), 1);
+    assert_eq!(choices(&walk.sim, 0), 0);
     // Landing re-enables it.
     walk.sim.vehicle_mut(gunship_handle).unwrap().flyer.phase =
         core::vehicle::flyer::FlightPhase::Landed;
@@ -1211,8 +1222,10 @@ fn spa4g_c_gunship_spawns_cis_droids_in_imperial_hangar() {
             .any(|(h, _)| h == gunship_handle),
         "a landed CommandFlyer must be an eligible spawn post again"
     );
+    assert_eq!(choices(&walk.sim, 1), 1);
     // Destroying it removes it as a spawn post.
     walk.sim.vehicle_mut(gunship_handle).unwrap().health.cur = 0.0;
+    assert_eq!(choices(&walk.sim, 1), 0);
     assert!(
         walk.sim
             .command_walkers(1)

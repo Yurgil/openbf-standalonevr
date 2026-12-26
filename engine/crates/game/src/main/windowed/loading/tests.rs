@@ -181,6 +181,316 @@ fn app(root: PathBuf) -> super::super::App {
     )
 }
 
+/// Sample after submission so Android accounts for the uploaded resources.
+/// The driver can retain free blocks, so assert live handles, not a PSS limit.
+fn sample_scene(r: &render::Renderer, key: &str, phase: &str) -> [usize; 3] {
+    r.queue().submit([]);
+    r.device().poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    let counts = r.uploaded_counts();
+    eprintln!("{key} {phase}: [rigid, skinned, textures] = {counts:?}");
+    #[cfg(target_os = "android")]
+    if let Ok(output) = std::process::Command::new("dumpsys")
+        .args(["meminfo", &std::process::id().to_string()])
+        .output()
+    {
+        for line in String::from_utf8_lossy(&output.stdout).lines() {
+            if line.contains("Graphics:")
+                || line.contains("TOTAL PSS:")
+                || line.contains("Native Heap:")
+            {
+                eprintln!("{}", line.trim());
+            }
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if let Ok(output) = std::process::Command::new("ps")
+        .args(["-o", "rss=", "-p", &std::process::id().to_string()])
+        .output()
+    {
+        eprintln!("RSS KiB {}", String::from_utf8_lossy(&output.stdout).trim());
+    }
+    counts
+}
+
+fn quest_app() -> (Fixture, super::super::App) {
+    let pack = PathBuf::from(std::env::var_os("OPENBF_QUEST_PACK").unwrap());
+    let tmp = Fixture::new();
+    #[cfg(target_os = "android")]
+    game::android::init_storage(&tmp.0);
+    let assets = tmp.0.join("assets_baked");
+    let missions = tmp.0.join("missions");
+    pak::select_archive(&pack, &["assets_baked", "missions"]).unwrap();
+    assert!(pak::mount(&assets, "assets_baked") && pak::mount(&missions, "missions"));
+    let mut a = app(assets);
+    a.missions_dir = missions;
+    (tmp, a)
+}
+
+fn wait_for_mission(a: &mut super::super::App, key: &str) -> Box<Prepared> {
+    let worker = &mut a.loading.as_mut().unwrap().worker;
+    let deadline = Instant::now() + Duration::from_secs(120);
+    loop {
+        if let Some(result) = worker.poll() {
+            return result.unwrap();
+        }
+        assert!(Instant::now() < deadline, "loading {key} timed out");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+#[ignore = "needs a GPU and OPENBF_QUEST_PACK, run alone (process-wide mount)"]
+fn quest_round_uploads_are_released_on_return_to_shell() {
+    let (_tmp, mut a) = quest_app();
+    a.profile = game::profile::Profile::default().into_seat();
+    let [w, h] = [1680, 1760];
+    let mut r = render::Renderer::new_headless_stereo(w, h).unwrap();
+    let bench = std::env::var("OPENBF_TEST_QUEST_SAMPLES").ok();
+    #[cfg(not(target_os = "android"))]
+    r.set_test_stereo_msaa(bench.as_deref() != Some("1"));
+    let samples = r.stereo_scene_samples();
+    eprintln!("GPU {:?} {:?} requested={bench:?} MSAA={samples}x AF={}x",
+        r.adapter_info().name, r.adapter_info().backend, r.scene_anisotropy());
+    assert_eq!(samples, if bench.as_deref() == Some("1") { 1 } else { 2 });
+    assert_eq!(r.scene_anisotropy(), 16);
+    // This measurement uses Vulkan timestamps. Metal can return zero for
+    // encoder-boundary queries on Apple GPUs. Keep pixel tests available.
+    let clock = bench.filter(|_| r.adapter_info().backend == wgpu::Backend::Vulkan)
+        .map(|_| StereoClock::new(&mut r));
+    assert_eq!(sample_scene(&r, "initial", "shell"), [0; 3]);
+    a.renderer = Some(r);
+    // Eight played rounds, then cancel a ninth while it waits for the host.
+    for (round, key) in ["bf2_cor1", "bf2_hot1"].into_iter().cycle().take(9).enumerate() {
+        a.start_playlist(vec![row(key, ui::shell::Mode::Con)], Default::default());
+        let prepared = wait_for_mission(&mut a, key);
+        if round == 0 || round == 8 {
+            // Showing a held LAN round transfers its live upload handles.
+            a.loading.as_mut().unwrap().ready = Some(prepared);
+            a.hold_battle();
+            let held = sample_scene(a.renderer.as_ref().unwrap(), key, "held");
+            assert!(held.iter().all(|&n| n > 0));
+            if round == 8 {
+                a.finish_loading();
+                assert_eq!(sample_scene(a.renderer.as_ref().unwrap(), key, "cancelled"), [0; 3]);
+                break;
+            }
+            a.show_held();
+            assert_eq!(a.renderer.as_ref().unwrap().uploaded_counts(), held);
+        } else {
+            a.finish_loading();
+            a.start_battle(key.into(), prepared).unwrap();
+        }
+        let r = a.renderer.as_mut().unwrap();
+        let center = a.walk.as_ref().unwrap().0.camera();
+        let eyes = [0, 1].map(|i| render::StereoView {
+            camera: center.eye(
+                center.position + center.right() * [-0.032, 0.032][i as usize],
+                center.orientation(),
+                [[-0.82, 0.73, 0.8, -0.8], [-0.73, 0.82, 0.8, -0.8]][i as usize],
+            ),
+            rect: [i * w, 0, w, h],
+        });
+        let draws = &a.gpu.as_ref().unwrap().draws;
+        let filtered = r.anisotropic_texture_count();
+        assert!(filtered > 0);
+        for scale in [1.0, 0.75] {
+            r.set_world_scale(scale);
+            let draw = |r: &mut render::Renderer| {
+                assert!(r.render_stereo_frame(
+                    &center, &eyes, draws, &[], [0.0, 0.0, 0.0, 1.0], None,
+                ).unwrap());
+                assert_eq!(r.eye_attachment_samples(), [[samples; 2]; 2]);
+            };
+            draw(r);
+            eprintln!("{key} scale={scale} samples={:?} AF16={filtered} draws={}",
+                r.eye_attachment_samples(), r.frame_stats().draw_calls);
+            if let Some(clock) = &clock {
+                let mut ms = Vec::new();
+                for n in 0..29 {
+                    draw(r);
+                    let time = clock.read_ms(r);
+                    if n >= 5 {
+                        ms.push(time);
+                    }
+                }
+                eprintln!("GPU_MS {key} {scale} {ms:?}");
+            }
+            assert!(sample_scene(r, key, "battle").iter().all(|&n| n > 0));
+            if round < 2 {
+                // Both spawn views have lit scenery. A working HUD over a
+                // missing color resolve can still pass the flash test.
+                let (rgba, width, height) = r.capture_rgba().unwrap();
+                assert_eq!([width, height], [2 * w, h]);
+                for eye in [0, 1] {
+                    let lit = rgba.chunks_exact(4 * width as usize).map(|row| {
+                        let start = eye * 4 * w as usize;
+                        row[start..start + 4 * w as usize].chunks_exact(4)
+                            .filter(|p| p[..3].iter().any(|&c| c > 16)).count()
+                    }).sum::<usize>();
+                    eprintln!("scene {key} scale={scale} eye={eye} lit={lit}");
+                    assert!(lit > (w * h / 4) as usize, "missing eye image");
+                }
+                if let Some(dir) = std::env::var_os("OPENBF_TEST_QUEST_CAPTURE") {
+                    let path = PathBuf::from(dir).join(format!("{key}-{samples}x-{scale}.png"));
+                    std::fs::write(path, render::encode_png(&rgba, width, height).unwrap()).unwrap();
+                }
+            }
+        }
+        a.leave_battle();
+        let remaining = sample_scene(a.renderer.as_ref().unwrap(), key, "shell");
+        assert_eq!(remaining, [0; 3]);
+    }
+
+    // A load can fail after the first upload, before a SceneGpu exists.
+    let r = a.renderer.as_mut().unwrap();
+    r.add_mesh(&render::MeshData {
+        positions: &[[0.0; 3]; 3],
+        normals: &[[0.0, 1.0, 0.0]; 3],
+        uvs: &[[0.0; 2]; 3],
+        colors: None,
+        indices: &[0, 1, 2],
+    })
+    .unwrap();
+    assert_eq!(r.uploaded_counts(), [1, 0, 0]);
+    a.loading_failed();
+    assert_eq!(sample_scene(a.renderer.as_ref().unwrap(), "partial", "failed"), [0; 3]);
+}
+
+/// A campaign save selects a mission, not a snapshot of the GPU state. Exercise
+/// both that path and a fresh mission with the real pack, outside the user's profile.
+#[test]
+#[ignore = "needs a GPU and OPENBF_QUEST_PACK, run alone (process-wide mount)"]
+fn quest_campaign_world_and_hud_survive_mono_transition() {
+    use game::profile::Profile;
+    use ui::campaign::RISE_OF_THE_EMPIRE;
+    let (tmp, mut a) = quest_app();
+    let index = |script| RISE_OF_THE_EMPIRE.iter().position(|m| m.script == script).unwrap();
+    let path = tmp.0.join("test.ron");
+    let mut profile = Profile::default();
+    profile.campaign.write_save(None, "test", index("cor1c_c") as u8, 0);
+    profile.save_to(&path).unwrap();
+    a.profile = Profile::load_from(&path).into_seat();
+    let saved = usize::from(a.profile.campaign.save_turn("test").unwrap());
+    let [w, h] = [1680, 1760];
+    let r = render::Renderer::new_test_quest(w, h).unwrap();
+    eprintln!(
+        "GPU {:?} {:?} MSAA={}x AF={}x",
+        r.adapter_info().name,
+        r.adapter_info().backend,
+        r.stereo_scene_samples(),
+        r.scene_anisotropy()
+    );
+    a.renderer = Some(r);
+    let mut failures = Vec::new();
+    for mission in [saved, index("hot1g_c")] {
+        let key = RISE_OF_THE_EMPIRE[mission].map;
+        a.start_campaign(mission);
+        let prepared = wait_for_mission(&mut a, key);
+        a.finish_loading();
+        a.start_battle(key.into(), prepared).unwrap();
+        let r = a.renderer.as_mut().unwrap();
+        let center = a.walk.as_ref().unwrap().0.camera();
+        let eyes = [0, 1].map(|i| render::StereoView {
+            camera: center.eye(
+                center.position + center.right() * [-0.032, 0.032][i as usize],
+                center.orientation(),
+                [-0.8, 0.8, 0.8, -0.8],
+            ),
+            rect: [i * w, 0, w, h],
+        });
+        let draws = &a.gpu.as_ref().unwrap().draws;
+        let hud = a.hud_view.as_mut().unwrap();
+        let model = ui::hud::HudModel { hp: 100.0, hp_max: 120.0, ..Default::default() };
+        let size = [2 * w, h];
+        let viewport = ui::hud_draw::Viewport::ReticleTile(render::stereo_reticle_tile(size));
+        let markers = hud.update_stereo(&model, 0.0, size, viewport, None, &eyes, None);
+        let clear = [0.0, 0.0, 0.0, 1.0];
+        assert_eq!(r.scene_anisotropy(), 16);
+        assert!(r.anisotropic_texture_count() > 0);
+        for scale in [1.0, 0.75] {
+            r.set_world_scale(scale);
+            for phase in ["entry", "flat", "resume"] {
+                let flat = phase == "flat";
+                if flat {
+                    assert!(r.render_mono_frame(&center, draws, &[], clear, None).unwrap());
+                } else {
+                    assert!(r
+                        .render_stereo_frame(&center, &eyes, draws, &[], clear, None)
+                        .unwrap());
+                    assert_eq!(r.eye_attachment_samples(), [[1; 2]; 2]);
+                }
+                let (world, width, height) = r.capture_rgba().unwrap();
+                assert_eq!([width, height], size);
+                // A flat frame can leave a convincing but identical image in both eyes.
+                // Check parallax before the visor and reticle can create a difference.
+                let stereo_ok = flat || {
+                    let distinct = world
+                        .chunks_exact(4 * width as usize)
+                        .map(|row| {
+                            let (l, r) = row.split_at(4 * w as usize);
+                            l.chunks_exact(4)
+                                .zip(r.chunks_exact(4))
+                                .filter(|(p, q)| (0..3).any(|c| p[c].abs_diff(q[c]) > 8))
+                                .count()
+                        })
+                        .sum::<usize>();
+                    eprintln!("{key} {phase} scale={scale} distinct={distinct}");
+                    distinct > (w * h / 100) as usize
+                };
+                let image = if flat {
+                    &world
+                } else {
+                    let overlay = render::StereoOverlay {
+                        paint: &mut |eye, d, q, enc, view, size| {
+                            hud.paint_layer(eye, d, q, enc, view, size)
+                        },
+                        aim_point: Some(center.position + center.forward() * 10.0),
+                        peripheral_size: None,
+                        campaign_popup: false,
+                        eye_markers: markers,
+                    };
+                    assert!(r
+                        .render_stereo_frame(&center, &eyes, draws, &[], clear, Some(overlay))
+                        .unwrap());
+                    &r.capture_rgba().unwrap().0
+                };
+                for eye in 0..if flat { 1 } else { 2 } {
+                    let mut lit = 0;
+                    let mut changed = 0;
+                    for (row, hud_row) in world
+                        .chunks_exact(4 * width as usize)
+                        .zip(image.chunks_exact(4 * width as usize))
+                    {
+                        let range = eye * 4 * w as usize..(eye + 1) * 4 * w as usize;
+                        for (p, q) in
+                            row[range.clone()].chunks_exact(4).zip(hud_row[range].chunks_exact(4))
+                        {
+                            lit += u32::from(p[..3].iter().any(|&c| c > 16));
+                            // Blue health bar and reticle, excluding scenery.
+                            changed += u32::from(
+                                q[2].saturating_sub(q[0]) > 40
+                                    && (0..3).any(|c| p[c].abs_diff(q[c]) > 32),
+                            );
+                        }
+                    }
+                    eprintln!("{key} {phase} scale={scale} eye={eye} lit={lit} hud={changed}");
+                    if !stereo_ok || lit < w * h / 4 || (!flat && changed < 100) {
+                        failures.push((key, phase, scale, eye, lit, changed, stereo_ok));
+                    }
+                }
+                if let Some(dir) = std::env::var_os("OPENBF_TEST_QUEST_CAPTURE") {
+                    let path = PathBuf::from(dir).join(format!("{key}-{phase}-{scale}.png"));
+                    std::fs::write(path, render::encode_png(image, width, height).unwrap())
+                        .unwrap();
+                }
+            }
+        }
+        a.leave_battle();
+        assert_eq!(a.renderer.as_ref().unwrap().uploaded_counts(), [0; 3]);
+    }
+    assert!(failures.is_empty(), "map, phase, scale, eye, lit, hud, parallax: {failures:?}");
+}
+
 fn row(key: &str, mode: ui::shell::Mode) -> ui::shell::Launch {
     ui::shell::Launch {
         key: key.into(),
@@ -1022,8 +1332,22 @@ fn a_lan_hosts_two_fresh_presses_skip_for_everyone_and_a_held_accept_never_does(
 /// Issue #168: a LAN guest's presses never prompt or skip its loading
 /// screen, whatever Accept did; the host's skip ends it, early, over UDP
 /// on this machine.
+///
+/// The app runs on the main thread (8 MiB). Its loading and battle frames
+/// go past the test thread's 2 MiB in a debug build, so the test runs on a
+/// stack of the main thread's size.
 #[test]
 fn a_lan_guests_presses_never_skip_but_the_hosts_skip_ends_its_loading() {
+    let run = std::thread::Builder::new()
+        .stack_size(super::WORKER_STACK)
+        .spawn(lan_guest_skip_body)
+        .unwrap();
+    if let Err(panic) = run.join() {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+fn lan_guest_skip_body() {
     use winit::event::{ElementState, MouseButton};
     let f = one_still_fixture();
     let port = free_port();
@@ -1218,6 +1542,54 @@ fn heartbeat_reports_worker_frames_and_phase_and_stops_on_drop() {
     assert!(rx.try_recv().is_err(), "no beat after drop");
 }
 
+/// Optional, serial headless comparison. Run once with OPENBF_TEST_QUEST_SAMPLES=1
+/// and once with 2. Sum GPU intervals in each eye's scene and atlas encoders,
+/// excluding idle time between submissions, readback and the OpenXR compositor.
+struct StereoClock {
+    resolve: wgpu::Buffer,
+    read: wgpu::Buffer,
+}
+
+impl StereoClock {
+    fn new(r: &mut render::Renderer) -> Self {
+        use wgpu::BufferUsages as Usage;
+        assert!(r.device().features().contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS));
+        Self {
+            resolve: r.test_stereo_timestamps(),
+            read: r.device().create_buffer(&wgpu::BufferDescriptor {
+                label: Some("stereo clock"),
+                size: 64,
+                usage: Usage::COPY_DST | Usage::MAP_READ,
+                mapped_at_creation: false,
+            }),
+        }
+    }
+
+    fn read_ms(&self, r: &render::Renderer) -> f64 {
+        let mut encoder = r.device().create_command_encoder(&Default::default());
+        for i in 0..4 {
+            let offset = i * wgpu::QUERY_RESOLVE_BUFFER_ALIGNMENT;
+            encoder.copy_buffer_to_buffer(&self.resolve, offset, &self.read, i * 16, 16);
+        }
+        r.queue().submit([encoder.finish()]);
+        let slice = self.read.slice(..);
+        let (tx, rx) = mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |result| tx.send(result).unwrap());
+        r.wait_idle().unwrap();
+        rx.recv().unwrap().unwrap();
+        let data = slice.get_mapped_range();
+        let ticks = data.chunks_exact(16).map(|pair| {
+            let start = u64::from_le_bytes(pair[..8].try_into().unwrap());
+            let end = u64::from_le_bytes(pair[8..].try_into().unwrap());
+            assert!(end > start, "invalid GPU timestamps {start}..{end}");
+            end - start
+        }).sum::<u64>();
+        drop(data);
+        self.read.unmap();
+        ticks as f64 * f64::from(r.queue().get_timestamp_period()) / 1e6
+    }
+}
+
 #[test]
 fn cues_load_falls_back_to_wav_when_ogg_is_absent() {
     let f = Fixture::new();
@@ -1254,4 +1626,113 @@ fn cues_load_falls_back_to_wav_when_ogg_is_absent() {
         assert_eq!(vert.sample_rate(), 6489);
         assert!(vert.has_signal());
     }
+}
+
+/// Many skipped frames that make, change, free and resize textures paint the
+/// same picture as frames that were all shown.
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn textures_changed_and_freed_while_skipped_paint_the_same() {
+    use ui::egui;
+    let shot = |skip: bool| {
+        let mut r = render::Renderer::new_headless(320, 200).unwrap();
+        let mut overlay = ui::overlay::EguiOverlay::headless(r.device(), r.surface_format());
+        let mut image: Option<egui::TextureHandle> = None;
+        for frame in 0..60usize {
+            // The window's size and scale move under the skipped frames.
+            let (size, scale) = match frame % 3 {
+                1 => ([200, 120], 1.5),
+                _ => ([320, 200], 1.0),
+            };
+            let paint = overlay.begin_headless(size, scale, |ctx| {
+                let load = |c| {
+                    let image = egui::ColorImage::filled([8, 8], c);
+                    ctx.load_texture("picture", image, egui::TextureOptions::NEAREST)
+                };
+                // A new texture every fifth frame, the last one freed.
+                if frame % 5 == 0 || image.is_none() {
+                    image = Some(load(egui::Color32::BLUE));
+                }
+                let image = image.as_mut().unwrap();
+                let part = egui::ColorImage::filled([4, 8], egui::Color32::RED);
+                image.set_partial([0, 0], part, egui::TextureOptions::NEAREST);
+                egui::Area::new(egui::Id::new("page"))
+                    .fixed_pos(egui::pos2(10.0, 10.0))
+                    .show(ctx, |ui| {
+                        ui.image((image.id(), egui::vec2(80.0, 80.0)));
+                        ui.label(format!("frame {frame}"));
+                    });
+            });
+            if frame == 0 || frame == 59 || !skip {
+                r.render_with_overlay(
+                    &render::Camera::default(),
+                    &[],
+                    [0.0, 0.0, 0.0, 1.0],
+                    Some(&mut |dev, q, enc, view, size| {
+                        overlay.paint(&paint, dev, q, enc, view, size)
+                    }),
+                )
+                .unwrap();
+            }
+        }
+        r.capture_rgba().unwrap().0
+    };
+    let shown = shot(false);
+    assert!(shown.as_chunks::<4>().0.iter().any(|p| p[0] > 200 && p[2] < 20));
+    assert!(shown.as_chunks::<4>().0.iter().any(|p| p[2] > 200 && p[0] < 20));
+    assert!(shot(true) == shown);
+}
+
+/// UI frames the window never showed: their textures reach the GPU with the
+/// next frame that is painted.
+#[test]
+#[ignore = "requires a GPU adapter"]
+fn skipped_frames_keep_their_ui_textures() {
+    use ui::egui;
+    let shot = |skipped: usize| {
+        let mut r = render::Renderer::new_headless(320, 200).unwrap();
+        let mut overlay = ui::overlay::EguiOverlay::headless(r.device(), r.surface_format());
+        let mut image = None;
+        for frame in 0..=skipped {
+            let paint = overlay.begin_headless([320, 200], 1.0, |ctx| {
+                let image = image.get_or_insert_with(|| {
+                    ctx.load_texture(
+                        "picture",
+                        egui::ColorImage::filled([8, 8], egui::Color32::RED),
+                        egui::TextureOptions::NEAREST,
+                    )
+                });
+                egui::Area::new(egui::Id::new("page"))
+                    .fixed_pos(egui::pos2(10.0, 10.0))
+                    .show(ctx, |ui| {
+                        ui.image((image.id(), egui::vec2(40.0, 40.0)));
+                        ui.label("New letters");
+                    });
+            });
+            // A skipped frame never reaches paint.
+            if frame == skipped {
+                r.render_with_overlay(
+                    &render::Camera::default(),
+                    &[],
+                    [0.0, 0.0, 0.0, 1.0],
+                    Some(&mut |dev, q, enc, view, size| {
+                        overlay.paint(&paint, dev, q, enc, view, size)
+                    }),
+                )
+                .unwrap();
+            }
+        }
+        r.capture_rgba().unwrap().0
+    };
+    let shown = shot(0);
+    let red = |img: &[u8]| {
+        img.as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[0] > 200 && p[1] < 20)
+            .count()
+    };
+    assert!(red(&shown) > 1_000, "the picture shows");
+    assert!(shot(1) == shown, "one skipped frame");
+    assert!(shot(3) == shown, "three skipped frames");
 }

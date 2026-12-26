@@ -150,13 +150,14 @@ impl GraphicsApi {
         }
     }
 
-    /// Value for `WGPU_BACKEND`, or `None` for automatic selection.
+    /// Value for `WGPU_BACKEND`, or `None` for automatic selection, also for
+    /// a backend this system lacks (a data folder copied from another one).
     pub fn wgpu_backend(self) -> Option<&'static str> {
         match self {
             GraphicsApi::Auto => None,
             GraphicsApi::Vulkan => Some("vulkan"),
-            GraphicsApi::Dx12 => Some("dx12"),
-            GraphicsApi::Metal => Some("metal"),
+            GraphicsApi::Dx12 => cfg!(target_os = "windows").then_some("dx12"),
+            GraphicsApi::Metal => cfg!(target_os = "macos").then_some("metal"),
         }
     }
 }
@@ -369,7 +370,9 @@ mod tests {
             SourceConfig::single(Platform::Pc, "/games/SWBF2")
         );
         loaded.save(&path).unwrap();
-        assert!(!std::fs::read_to_string(&path).unwrap().contains("path: Some"));
+        assert!(!std::fs::read_to_string(&path)
+            .unwrap()
+            .contains("path: Some"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -425,8 +428,14 @@ mod tests {
         );
         assert!(loaded.migrated_from_slots);
         // The slots still feed a build until the first scan.
-        assert_eq!(loaded.bf2.path(Platform::Xbox), Some(Path::new("/games/bf2x.iso")));
-        assert_eq!(loaded.dlc_dir.as_deref(), Some(Path::new("/games/DLC_XBOX")));
+        assert_eq!(
+            loaded.bf2.path(Platform::Xbox),
+            Some(Path::new("/games/bf2x.iso"))
+        );
+        assert_eq!(
+            loaded.dlc_dir.as_deref(),
+            Some(Path::new("/games/DLC_XBOX"))
+        );
         assert_eq!(loaded.graphics_api, GraphicsApi::Vulkan);
         assert!(loaded.group_maps_by_source && loaded.auto_detect_done);
 

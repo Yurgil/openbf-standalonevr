@@ -2,37 +2,40 @@
 //! the start; the map viewer, walk mode, the shell, the bench, the orbit
 //! capture and the scene report were added phase by phase.
 //!
-//!   --aim-replay <out-dir>      scripted target/cone/friend/range/wall referee (no GPU)
-//!   --sim-hash <ticks>            run N ticks (idle input), print state hash
-//!   --sim-trace <out> <ticks> [--input <log.ron>] [--seed S] [--map <baked-dir>]
+//! Flags marked [dev] need the dev-tools feature. It is on by default;
+//! release builds leave it out (--no-default-features) and refuse those
+//! flags as unknown.
+//!
+//!   --aim-replay <out-dir>      [dev] scripted target/cone/friend/range/wall referee (no GPU)
+//!   --sim-hash <ticks>            [dev] run N ticks (idle input), print state hash
+//!   --sim-trace <out> <ticks> [--input <log.ron>] [--seed S] [--map <baked-dir>] [dev]
 //!     [--mode <name>] [--mission <file.ron>] [--state-hashes]
 //!     --trace-full               include quantized tuples (64 MiB cap)
 //!     --transport-report <csv>   command flyers' landings, unloads and departures
-//!   --replay <log.ron>            run an input log, print final hash
-//!   --net-soak [flags]            LAN lockstep soak: several peers in one
+//!   --replay <log.ron>            [dev] run an input log, print final hash
+//!   --net-soak [flags]            [dev] LAN lockstep soak: several peers in one
 //!                                 process on a real map over a simulated
 //!                                 network; JSON summary (main/net_soak.rs)
-//!   --static-digest [flags]       a LAN round's static gameplay digest by
+//!   --static-digest [flags]       [dev] a LAN round's static gameplay digest by
 //!                                 group per map and mode, JSON lines
 //!                                 (main/static_digest.rs)
-//!   --net-host [flags]            LAN soak across machines, the host side,
+//!   --net-host [flags]            [dev] LAN soak across machines, the host side,
 //!                                 headless over real UDP (main/net_real.rs)
-//!   --net-join <addr[:port]>      the same soak, a guest
+//!   --net-join <addr[:port]>      [dev] the same soak, a guest
 //!   --lan-host [flags]            the windowed game hosting a LAN Instant
 //!                                 Action round at once (no menus; flags in
 //!                                 main/windowed/lan.rs)
 //!   --lan-join <addr[:port]>      the windowed game joining that round
-//!   --desync-report FILE [FILE]   read LAN desync reports: the first tick and
+//!   --desync-report FILE [FILE]   [dev] read LAN desync reports: the first tick and
 //!                                 group that differ, and a re-simulation
 //!                                 (main/desync_report.rs)
-//!   --desync-spawns FILE          re-simulate a desync report and probe every
+//!   --desync-spawns FILE          [dev] re-simulate a desync report and probe every
 //!                                 human spawn for walls (main/desync_spawns.rs)
 //!   (no args) | --shell           BF2-style instant-action shell (windowed)
 //!     --assets <dir>              baked maps root (default assets_baked)
 //!     --missions <dir>            mission RONs (default missions)
 //!   --map <baked-dir>             open the map viewer (windowed)
 //!     --walk                      soldier walk mode instead of fly-cam
-//!     --targets                   spawn enemy dummy troopers (walk mode)
 //!     --seed <n>                  sim seed (spread RNG; default 42)
 //!     --difficulty <tier>         easy|normal|hard|elite (default: the profile's, Normal)
 //!     --ai <n>                    conquest: CPs from the layout + n AI per team
@@ -47,58 +50,59 @@
 //!     --tickets <n>               reinforcements per team (default 250)
 //!     --time-limit <minutes>      conquest time limit; at expiry more
 //!                                 tickets wins, a tie is a draw (default Off)
-//!     --events <file.csv>         with --walk-replay: dump sim events
+//!     --events <file.csv>         [dev] with --walk-replay: dump sim events
 //!     --cheat <list>              dev cheats: invincible,ammo,clip,run,all (comma list)
 //!     --spawn x,z                 explicit walk spawn (otherwise mission/post start)
 //!     --vehicle <name>            start walk seated in a matching vehicle class
-//!     --headless                  no window; render offscreen
+//!     --headless                  [dev] no window; render offscreen
+//!     --seconds <n>               [dev] with --headless: a timed battle of n seconds
 //!     --vr                        enable bundled OpenBF VR extension for this launch
 //!     --desktop | --no-vr         force desktop display backend (recovery override)
 //!     --enable-ext <id>           enable an engine extension for this launch
 //!     --disable-ext <id>          disable an engine extension for this launch
 //!     --list-extensions           print discovered bundled extensions and exit
-//!     --capture-frame <out.png>   headless-render one frame to PNG
-//!     --hud                       headless: paint the HUD onto captures (walk mode)
-//!     --walk-replay <log.ron>     headless walk: step an input log
+//!     --capture-frame <out.png>   [dev] headless-render one frame to PNG
+//!     --hud                       [dev] headless: paint the HUD onto captures (walk mode)
+//!     --walk-replay <log.ron>     [dev] headless walk: step an input log
 //!     SQUAD_TRACE (env)           with --walk-replay: every 100 ticks, the
 //!                                 units under a squad order, their distance
 //!                                 from the player and the order (brief D14)
-//!     --capture-series <n>,<dir>  with --walk-replay: PNG every n ticks +
+//!     --capture-series <n>,<dir>  [dev] with --walk-replay: PNG every n ticks +
 //!                                 motion.csv into <dir>
-//!     --capture-orbit <n>,<dir>   headless: n PNGs of a full orbit of the map
+//!     --capture-orbit <n>,<dir>   [dev] headless: n PNGs of a full orbit of the map
 //!                                 (scripts/flythrough.sh drives this)
-//!     --scene-report              headless: the map's framing plus every draw
+//!     --scene-report              [dev] headless: the map's framing plus every draw
 //!                                 that resolves no texture; prints and exits
 //!     --cam x,y,z,yaw,pitch       fly camera pose (degrees for yaw/pitch)
-//!     --size WxH                  headless target size (default 1280x720)
-//!     --no-cull                   submit every draw (frustum culling off)
-//!     --cam-overview              frame the whole map from its baked bounds
-//!     --bench                     measure load/tick/frame cost and exit
+//!     --size WxH                  [dev] headless target size (default 1280x720)
+//!     --no-cull                   [dev] submit every draw (frustum culling off)
+//!     --cam-overview              [dev] frame the whole map from its baked bounds
+//!     --bench                     [dev] measure load/tick/frame cost and exit
 //!                                 (OPENBF_ADAPTER below picks the GPU)
-//!     --bench-frames <n>          frames to time (default 240)
-//!     --bench-ticks <n>           sim ticks to time (default 900)
-//!     --bench-player-cam          bench from the player's eye, not the overview
-//!     --bench-toggle <what>       `shadows` or `soldier-lod`: time that feature off
+//!     --bench-frames <n>          [dev] frames to time (default 240)
+//!     --bench-ticks <n>           [dev] sim ticks to time (default 900)
+//!     --bench-player-cam          [dev] bench from the player's eye, not the overview
+//!     --bench-toggle <what>       [dev] `shadows` or `soldier-lod`: time that feature off
 //!                                 and on in alternating blocks of the same frames
-//!     --bench-views <n>           with OPENBF_BENCH_DETAIL: n local players, each
+//!     --bench-views <n>           [dev] with OPENBF_BENCH_DETAIL: n local players, each
 //!                                 frame drawn as the split window draws it, one
 //!                                 view per cell; rows per view (GPU sections too)
-//!     --bench-scale <f>           the world's render scale for the bench
+//!     --bench-scale <f>           [dev] the world's render scale for the bench
 //!     --graphics-tier <tier>      low, medium, high or ultra (any entry): draw that
 //!                                 graphics tier this run, never saved; headless
 //!                                 without it keeps its own defaults. Also
 //!                                 OPENBF_GRAPHICS_TIER (env)
 //!     --xl                        with --mission: the shell's XL population
 //!     --team-size <pct>           the shell's Team Size percentage
-//!     --bench-pipelined           with OPENBF_BENCH_DETAIL: frames as the window runs them,
+//!     --bench-pipelined           [dev] with OPENBF_BENCH_DETAIL: frames as the window runs them,
 //!                                 ticks on the wall clock, no wait for the GPU after a
 //!                                 view (two frames in flight), the split UI with --hud;
 //!                                 frame and main-thread CPU percentiles, clocks and power
-//!     --bench-seconds <s>         --bench-pipelined's length (default 90)
-//!     --bench-lockstep <n>        --bench-pipelined for exactly n frames of one tick each,
+//!     --bench-seconds <s>         [dev] --bench-pipelined's length (default 90)
+//!     --bench-lockstep <n>        [dev] --bench-pipelined for exactly n frames of one tick each,
 //!                                 on a fixed 1/30 s clock: the same frames every run (its
 //!                                 last frame's --capture-frame included), for comparing builds
-//!     --bench-seats <who>         who drives the local players' pads: `idle` (default),
+//!     --bench-seats <who>         [dev] who drives the local players' pads: `idle` (default),
 //!                                 `script` (a fixed walk-and-fire) or `ai` (the bot brain
 //!                                 thinks for each seat, behind the spawn screens)
 //!   --render-icon <out.png> [--assets <dir>] [--size <px>]
@@ -223,36 +227,48 @@
 // `#[path]`.
 #[path = "main/battle.rs"]
 mod battle;
+#[cfg(feature = "dev-tools")]
 #[path = "main/desync_report.rs"]
 mod desync_report;
+#[cfg(feature = "dev-tools")]
 #[path = "main/desync_spawns.rs"]
 mod desync_spawns;
 #[path = "main/extensions_host.rs"]
 mod extensions_host;
+#[cfg(feature = "dev-tools")]
 #[path = "main/headless.rs"]
 mod headless;
+#[cfg(feature = "dev-tools")]
 #[path = "main/hero_census.rs"]
 mod hero_census;
+#[cfg(feature = "dev-tools")]
 #[path = "main/net_real.rs"]
 mod net_real;
+#[cfg(feature = "dev-tools")]
 #[path = "main/net_soak.rs"]
 mod net_soak;
 #[path = "main/round_setup.rs"]
 mod round_setup;
+#[cfg(feature = "dev-tools")]
 #[path = "main/sim_trace.rs"]
 mod sim_trace;
+#[cfg(feature = "dev-tools")]
 #[path = "main/static_digest.rs"]
 mod static_digest;
+#[cfg(feature = "dev-tools")]
 #[path = "main/timed_battle.rs"]
 mod timed_battle;
+#[cfg(feature = "dev-tools")]
 #[path = "main/timed_voice.rs"]
 mod timed_voice;
 #[path = "main/windowed.rs"]
 pub(crate) mod windowed;
 
 use anyhow::{anyhow, bail, Context, Result};
+#[cfg(feature = "dev-tools")]
 use core::sim::{InputLog, PadState, Sim};
 use game::viewer::GOLDEN_CAM;
+#[cfg(feature = "dev-tools")]
 use headless::{run_bench, run_headless};
 use std::path::PathBuf;
 use windowed::{run_shell, run_windowed};
@@ -260,12 +276,14 @@ use windowed::{run_shell, run_windowed};
 #[derive(Clone)]
 struct ViewerArgs {
     map: PathBuf,
+    #[cfg(feature = "dev-tools")]
     headless: bool,
     overrides: extensions::profile::StartupOverrides,
+    #[cfg(feature = "dev-tools")]
     seconds: Option<u32>,
+    #[cfg(feature = "dev-tools")]
     capture_frame: Option<PathBuf>,
     walk: bool,
-    targets: bool,
     seed: u32,
     /// `--difficulty <easy|normal|hard|elite>`: the round's tier. `None` =
     /// take the profile's (PLAN "PHASE C DESIGN" decision 4).
@@ -275,66 +293,88 @@ struct ViewerArgs {
     spawn_set: bool,
     ai: Option<u32>,
     ai_cap: Option<u32>,
-    tickets: u32,
-    tickets_set: bool,
+    /// `--tickets <n>` for both teams; `None` = the mission's.
+    tickets: Option<u32>,
     /// `--time-limit <minutes>`: the conquest time limit; 0 = Off (default).
     time_limit: u32,
+    #[cfg(feature = "dev-tools")]
     events: Option<PathBuf>,
+    #[cfg(feature = "dev-tools")]
     cam_set: bool,
+    #[cfg(feature = "dev-tools")]
     cam_overview: bool,
+    #[cfg(feature = "dev-tools")]
     hud: bool,
     mode: String,
     teams: Option<[String; 2]>,
     classes: Option<PathBuf>,
     mission: Option<PathBuf>,
     vehicle: Option<String>,
+    #[cfg(feature = "dev-tools")]
     walk_replay: Option<PathBuf>,
+    #[cfg(feature = "dev-tools")]
     capture_series: Option<(u64, PathBuf)>,
     /// `--capture-orbit <frames>,<dir>`: headless, one PNG per frame of a
     /// full circle around the map, framed by the same `overview_camera`
     /// logic the gallery uses. The Tier-4 flythrough path.
+    #[cfg(feature = "dev-tools")]
     capture_orbit: Option<(u32, PathBuf)>,
     cam: (f32, f32, f32, f32, f32),
+    #[cfg(feature = "dev-tools")]
     size: (u32, u32),
     /// `--bench`: measure load/tick/frame cost instead of playing. See
     /// game::bench; `OPENBF_ADAPTER` selects which GPU is measured.
+    #[cfg(feature = "dev-tools")]
     bench: bool,
+    #[cfg(feature = "dev-tools")]
     bench_frames: u32,
+    #[cfg(feature = "dev-tools")]
     bench_ticks: u32,
     /// `--no-cull`: submit every draw, so culling's effect can be measured on
     /// the same scene rather than argued about.
+    #[cfg(feature = "dev-tools")]
     no_cull: bool,
     /// `--scene-report`: headless census of what a map actually draws —
     /// framing, orbit occlusion, and every draw that resolves NO texture and
     /// falls back to a flat colour. Prints and exits; renders nothing.
+    #[cfg(feature = "dev-tools")]
     scene_report: bool,
     /// `--bench-player-cam`: measure from the player's eye instead of the
     /// auto-framed overview. The overview sees the WHOLE map, so it is the
     /// one camera where frustum culling can never help — measuring culling
     /// from it would be measuring nothing.
+    #[cfg(feature = "dev-tools")]
     bench_player_cam: bool,
     /// `--bench-toggle`: compare one feature off and on (`game::bench::Toggle`).
+    #[cfg(feature = "dev-tools")]
     bench_toggle: Option<&'static str>,
     /// `--bench-views <1..4>`: with OPENBF_BENCH_DETAIL, seat that many local players and draw
     /// each frame as the splitscreen window does, one view per cell (`render_view`).
+    #[cfg(feature = "dev-tools")]
     bench_views: usize,
     /// `--bench-scale <f>`: the world's render scale for the bench (`set_world_scale`).
+    #[cfg(feature = "dev-tools")]
     bench_scale: Option<f32>,
     /// `--xl`: the round's population as the shell's XL mode sets it (with `--mission`).
     xl: bool,
     /// `--team-size <pct>`: the shell's Team Size percentage.
     team_size: Option<u32>,
     /// `--bench-pipelined`: with OPENBF_BENCH_DETAIL, frames as the window runs them.
+    #[cfg(feature = "dev-tools")]
     bench_pipelined: bool,
     /// `--bench-seconds <s>`: the pipelined run's length.
+    #[cfg(feature = "dev-tools")]
     bench_seconds: f32,
     /// `--bench-lockstep <n>`: the pipelined run is n frames of one tick each on a fixed clock.
+    #[cfg(feature = "dev-tools")]
     bench_lockstep: Option<u32>,
     /// `--bench-governor`: the pipelined run's scale follows automatic quality
     /// (`game::quality_governor`) as the window's does, from `--bench-scale` or 1.0,
     /// then the graphics tier's ladder (the forced tier's, else Medium's).
+    #[cfg(feature = "dev-tools")]
     bench_governor: bool,
     /// `--bench-seats <idle|script|ai>`: who drives the local players' pads.
+    #[cfg(feature = "dev-tools")]
     bench_seats: &'static str,
 }
 
@@ -410,10 +450,16 @@ fn graphics_tier_flag(args: Vec<String>) -> Result<Vec<String>> {
 }
 
 fn main() -> Result<()> {
+    // The standalone Android benchmark runs without GameActivity. Keep its
+    // profile and session logs in the benchmark's own working directory.
+    #[cfg(target_os = "android")]
+    game::android::init_storage(&std::env::current_dir()?);
     // A packed build (card PACK) serves the default data directories from its
     // own file when they are not directories here; a dev checkout reads them.
     pak::mount(std::path::Path::new("assets_baked"), "assets_baked");
     pak::mount(std::path::Path::new("missions"), "missions");
+    // Visual pack look data (game::pack_look), outside the game data.
+    pak::mount(std::path::Path::new("visual_stock"), "visual_stock");
     // Session stats (on with dev mode) and a packed build's match logs:
     // files over 7 days old go at launch.
     game::session_stats::prune_at_launch();
@@ -552,16 +598,25 @@ fn main() -> Result<()> {
             }
             Ok(())
         }
+        #[cfg(feature = "dev-tools")]
         "--aim-replay" => headless::run_aim_replay(&args[1..]),
+        #[cfg(feature = "dev-tools")]
         "--sim-trace" => sim_trace::run(&args[1..]),
+        #[cfg(feature = "dev-tools")]
         "--net-soak" => net_soak::run(&args[1..]),
+        #[cfg(feature = "dev-tools")]
         "--static-digest" => static_digest::run(&args[1..]),
+        #[cfg(feature = "dev-tools")]
         "--net-host" => net_real::host(&args[1..]),
+        #[cfg(feature = "dev-tools")]
         "--net-join" => net_real::join(&args[1..]),
         "--lan-host" => logged(|| windowed::run_lan(&args[1..], true, no_mods)),
         "--lan-join" => logged(|| windowed::run_lan(&args[1..], false, no_mods)),
+        #[cfg(feature = "dev-tools")]
         "--desync-report" => desync_report::run(&args[1..]),
+        #[cfg(feature = "dev-tools")]
         "--desync-spawns" => desync_spawns::run(&args[1..]),
+        #[cfg(feature = "dev-tools")]
         "--sim-hash" => {
             let n: u64 = it
                 .next()
@@ -576,6 +631,7 @@ fn main() -> Result<()> {
             println!("{:016x}", sim.hash());
             Ok(())
         }
+        #[cfg(feature = "dev-tools")]
         "--replay" => {
             let path = it.next().context("--replay <log.ron>")?;
             let log: InputLog =
@@ -586,63 +642,89 @@ fn main() -> Result<()> {
         "--map" => {
             let mut v = ViewerArgs {
                 map: PathBuf::from(it.next().context("--map <baked-dir>")?),
+                #[cfg(feature = "dev-tools")]
                 headless: false,
                 overrides: global_overrides.clone(),
+                #[cfg(feature = "dev-tools")]
                 seconds: None,
+                #[cfg(feature = "dev-tools")]
                 capture_frame: None,
                 walk: vr_requested,
-                targets: false,
                 seed: 42,
                 difficulty: None,
                 cheats: core::sim::Cheats::default(),
                 spawn: (-140.0, 230.0),
                 spawn_set: false,
+                #[cfg(feature = "dev-tools")]
                 bench: false,
+                #[cfg(feature = "dev-tools")]
                 bench_frames: 240,
+                #[cfg(feature = "dev-tools")]
                 bench_ticks: 900,
+                #[cfg(feature = "dev-tools")]
                 no_cull: false,
+                #[cfg(feature = "dev-tools")]
                 scene_report: false,
+                #[cfg(feature = "dev-tools")]
                 bench_player_cam: false,
+                #[cfg(feature = "dev-tools")]
                 bench_toggle: None,
+                #[cfg(feature = "dev-tools")]
                 bench_views: 1,
+                #[cfg(feature = "dev-tools")]
                 bench_scale: None,
                 xl: false,
                 team_size: None,
+                #[cfg(feature = "dev-tools")]
                 bench_pipelined: false,
+                #[cfg(feature = "dev-tools")]
                 bench_seconds: 90.0,
+                #[cfg(feature = "dev-tools")]
                 bench_lockstep: None,
+                #[cfg(feature = "dev-tools")]
                 bench_governor: false,
+                #[cfg(feature = "dev-tools")]
                 bench_seats: "idle",
                 ai: None,
                 ai_cap: None,
-                tickets: 250,
-                tickets_set: false,
+                tickets: None,
                 time_limit: 0,
+                #[cfg(feature = "dev-tools")]
                 events: None,
+                #[cfg(feature = "dev-tools")]
                 cam_set: false,
+                #[cfg(feature = "dev-tools")]
                 cam_overview: false,
+                #[cfg(feature = "dev-tools")]
                 hud: false,
                 mode: "con".to_string(),
                 teams: None,
                 classes: None,
                 mission: None,
                 vehicle: None,
+                #[cfg(feature = "dev-tools")]
                 walk_replay: None,
+                #[cfg(feature = "dev-tools")]
                 capture_series: None,
+                #[cfg(feature = "dev-tools")]
                 capture_orbit: None,
                 cam: GOLDEN_CAM,
+                #[cfg(feature = "dev-tools")]
                 size: (1280, 720),
             };
             // Flags only the detailed bench reads; any of them without it is refused.
+            #[cfg(feature = "dev-tools")]
             let mut detail_only: Vec<&str> = Vec::new();
             while let Some(f) = it.next() {
                 match f.as_str() {
+                    #[cfg(feature = "dev-tools")]
                     "--headless" => v.headless = true,
+                    #[cfg(feature = "dev-tools")]
                     "--seconds" => {
                         v.seconds = Some(it.next().context("--seconds <n>")?.parse()?);
                     }
                     "--walk" => v.walk = true,
-                    "--targets" => v.targets = true,
+                    #[cfg(feature = "dev-tools")]
                     "--hud" => v.hud = true,
                     "--seed" => v.seed = it.next().context("--seed <n>")?.parse()?,
                     "--difficulty" => {
@@ -661,13 +743,13 @@ fn main() -> Result<()> {
                         v.ai_cap = Some(n);
                     }
                     "--tickets" => {
-                        v.tickets = it.next().context("--tickets <n>")?.parse()?;
-                        if v.tickets == 0 {
+                        let n: u32 = it.next().context("--tickets <n>")?.parse()?;
+                        if n == 0 {
                             bail!(
                                 "--tickets 0: a round with no reinforcements cannot spawn anyone"
                             );
                         }
-                        v.tickets_set = true;
+                        v.tickets = Some(n);
                     }
                     "--time-limit" => {
                         v.time_limit = it.next().context("--time-limit <minutes>")?.parse()?
@@ -688,19 +770,23 @@ fn main() -> Result<()> {
                         v.vehicle = Some(it.next().context("--vehicle <name>")?.to_string());
                         v.walk = true;
                     }
+                    #[cfg(feature = "dev-tools")]
                     "--events" => {
                         v.events = Some(PathBuf::from(it.next().context("--events <file>")?))
                     }
                     "--cheat" => v.cheats = parse_cheats(it.next().context("--cheat <list>")?)?,
+                    #[cfg(feature = "dev-tools")]
                     "--capture-frame" => {
                         v.capture_frame = Some(PathBuf::from(
                             it.next().context("--capture-frame <out.png>")?,
                         ));
                     }
+                    #[cfg(feature = "dev-tools")]
                     "--walk-replay" => {
                         v.walk_replay =
                             Some(PathBuf::from(it.next().context("--walk-replay <log.ron>")?));
                     }
+                    #[cfg(feature = "dev-tools")]
                     "--capture-series" => {
                         let arg = it.next().context("--capture-series <n>,<dir>")?;
                         let (n, dir) = arg.split_once(',').context("--capture-series <n>,<dir>")?;
@@ -715,10 +801,15 @@ fn main() -> Result<()> {
                     }
                     "--cam" => {
                         v.cam = parse_cam(it.next().context("--cam x,y,z,yaw,pitch")?)?;
-                        v.cam_set = true;
+                        #[cfg(feature = "dev-tools")]
+                        {
+                            v.cam_set = true;
+                        }
                     }
                     // Frame the whole map from its baked bounds (map bring-up).
+                    #[cfg(feature = "dev-tools")]
                     "--cam-overview" => v.cam_overview = true,
+                    #[cfg(feature = "dev-tools")]
                     "--capture-orbit" => {
                         let a = it.next().context("--capture-orbit <frames>,<dir>")?;
                         let (n, dir) = a
@@ -728,13 +819,18 @@ fn main() -> Result<()> {
                             Some((n.parse().context("orbit frame count")?, PathBuf::from(dir)));
                         v.headless = true;
                     }
+                    #[cfg(feature = "dev-tools")]
                     "--scene-report" => {
                         v.scene_report = true;
                         v.headless = true;
                     }
+                    #[cfg(feature = "dev-tools")]
                     "--bench" => v.bench = true,
+                    #[cfg(feature = "dev-tools")]
                     "--no-cull" => v.no_cull = true,
+                    #[cfg(feature = "dev-tools")]
                     "--bench-player-cam" => v.bench_player_cam = true,
+                    #[cfg(feature = "dev-tools")]
                     "--bench-views" => {
                         detail_only.push("--bench-views");
                         v.bench_views = it.next().context("--bench-views <1..4>")?.parse()?;
@@ -742,27 +838,33 @@ fn main() -> Result<()> {
                             bail!("--bench-views takes 1 to 4");
                         }
                     }
+                    #[cfg(feature = "dev-tools")]
                     "--bench-scale" => {
                         v.bench_scale = Some(it.next().context("--bench-scale <f>")?.parse()?)
                     }
                     "--xl" => v.xl = true,
+                    #[cfg(feature = "dev-tools")]
                     "--bench-pipelined" => {
                         detail_only.push("--bench-pipelined");
                         v.bench_pipelined = true
                     }
+                    #[cfg(feature = "dev-tools")]
                     "--bench-governor" => {
                         detail_only.push("--bench-governor");
                         v.bench_governor = true
                     }
+                    #[cfg(feature = "dev-tools")]
                     "--bench-seconds" => {
                         detail_only.push("--bench-seconds");
                         v.bench_seconds = it.next().context("--bench-seconds <s>")?.parse()?
                     }
+                    #[cfg(feature = "dev-tools")]
                     "--bench-lockstep" => {
                         detail_only.push("--bench-lockstep");
                         v.bench_lockstep =
                             Some(it.next().context("--bench-lockstep <frames>")?.parse()?)
                     }
+                    #[cfg(feature = "dev-tools")]
                     "--bench-seats" => {
                         detail_only.push("--bench-seats");
                         v.bench_seats = match it.next().context("--bench-seats <who>")?.as_str() {
@@ -775,6 +877,7 @@ fn main() -> Result<()> {
                     "--team-size" => {
                         v.team_size = Some(it.next().context("--team-size <pct>")?.parse()?)
                     }
+                    #[cfg(feature = "dev-tools")]
                     "--bench-toggle" => {
                         v.bench_toggle =
                             Some(match it.next().context("--bench-toggle <what>")?.as_str() {
@@ -783,42 +886,51 @@ fn main() -> Result<()> {
                                 other => bail!("--bench-toggle: unknown feature {other:?}"),
                             })
                     }
+                    #[cfg(feature = "dev-tools")]
                     "--bench-frames" => {
                         v.bench_frames = it.next().context("--bench-frames <n>")?.parse()?
                     }
+                    #[cfg(feature = "dev-tools")]
                     "--bench-ticks" => {
                         v.bench_ticks = it.next().context("--bench-ticks <n>")?.parse()?
                     }
+                    #[cfg(feature = "dev-tools")]
                     "--size" => v.size = parse_size(it.next().context("--size WxH")?)?,
                     other => bail!("unknown viewer flag: {other}"),
                 }
             }
-            let interactive = v.seconds.is_none() && !v.bench && !v.headless;
-            if !interactive
-                && v.overrides
-                    .enable
-                    .iter()
-                    .any(|id| id == extensions::OPENBF_VR_ID)
+            #[cfg(feature = "dev-tools")]
             {
-                bail!("--vr requires an interactive game");
-            }
-            // The detailed bench (OPENBF_BENCH_DETAIL) captures its last frame too.
-            let detailed = v.bench && std::env::var_os("OPENBF_BENCH_DETAIL").is_some();
-            if v.capture_frame.is_some() && !v.headless && v.bench_toggle.is_none() && !detailed {
-                bail!("--capture-frame requires --headless, --bench-toggle or OPENBF_BENCH_DETAIL");
-            }
-            if let (false, Some(flag)) = (detailed, detail_only.first()) {
-                bail!("{flag} requires --bench with OPENBF_BENCH_DETAIL");
-            }
-            // The detailed bench captures only a frame it draws.
-            let draws = v.bench_frames > 0 || v.bench_pipelined;
-            if v.capture_frame.is_some()
-                && detailed
-                && !v.headless
-                && v.bench_toggle.is_none()
-                && !draws
-            {
-                bail!("--capture-frame with OPENBF_BENCH_DETAIL requires --bench-frames or --bench-pipelined");
+                let interactive = v.seconds.is_none() && !v.bench && !v.headless;
+                if !interactive
+                    && v.overrides
+                        .enable
+                        .iter()
+                        .any(|id| id == extensions::OPENBF_VR_ID)
+                {
+                    bail!("--vr requires an interactive game");
+                }
+                // The detailed bench (OPENBF_BENCH_DETAIL) captures its last frame too.
+                let detailed = v.bench && std::env::var_os("OPENBF_BENCH_DETAIL").is_some();
+                if v.capture_frame.is_some() && !v.headless && v.bench_toggle.is_none() && !detailed
+                {
+                    bail!(
+                        "--capture-frame requires --headless, --bench-toggle or OPENBF_BENCH_DETAIL"
+                    );
+                }
+                if let (false, Some(flag)) = (detailed, detail_only.first()) {
+                    bail!("{flag} requires --bench with OPENBF_BENCH_DETAIL");
+                }
+                // The detailed bench captures only a frame it draws.
+                let draws = v.bench_frames > 0 || v.bench_pipelined;
+                if v.capture_frame.is_some()
+                    && detailed
+                    && !v.headless
+                    && v.bench_toggle.is_none()
+                    && !draws
+                {
+                    bail!("--capture-frame with OPENBF_BENCH_DETAIL requires --bench-frames or --bench-pipelined");
+                }
             }
             let assets_root = v
                 .map
@@ -832,19 +944,19 @@ fn main() -> Result<()> {
                 std::path::Path::new("missions"),
                 no_mods,
             );
+            #[cfg(feature = "dev-tools")]
             if let Some(seconds) = v.seconds {
                 if !v.headless {
                     bail!("--seconds requires --headless");
                 }
-                timed_battle::run(&v, seconds)
+                return timed_battle::run(&v, seconds);
             } else if v.bench {
-                run_bench(&v)
+                return run_bench(&v);
             } else if v.headless {
-                run_headless(&v)
-            } else {
-                let resolved = extensions_host::resolve_startup(&v.overrides, true)?;
-                run_windowed(v, resolved)
+                return run_headless(&v);
             }
+            let resolved = extensions_host::resolve_startup(&v.overrides, true)?;
+            run_windowed(v, resolved)
         }
         other => bail!("unknown flag: {other}"),
     }
@@ -966,6 +1078,7 @@ fn parse_cheats(s: &str) -> Result<core::sim::Cheats> {
     Ok(c)
 }
 
+#[cfg(feature = "dev-tools")]
 fn parse_size(s: &str) -> Result<(u32, u32)> {
     let (w, h) = s.split_once(['x', 'X']).context("--size WxH")?;
     Ok((w.parse()?, h.parse()?))
@@ -978,22 +1091,23 @@ struct BattleSetup {
     /// The round's difficulty tier (D2). `--difficulty` wins over the
     /// profile; `None` at neither is `Difficulty::default()` (Normal).
     difficulty: core::skill::Difficulty,
+    /// The player's start (x, z) before the opening wave moves them.
     spawn: (f32, f32),
+    /// A `--spawn` pin: the player stays at `spawn`.
     spawn_set: bool,
-    targets: bool,
     ai: Option<u32>,
     /// Explicit CLI alive-AI limit for stress runs. Interactive battles use
     /// the map-relative combatant percentage; other CLI launches use the mission.
     ai_cap: Option<u32>,
     team_size_pct: Option<u32>,
     xl: bool,
-    tickets: u32,
     /// Explicit --tickets wins over the mission's (and ignores
-    /// `ticket_pct`).
-    tickets_set: bool,
+    /// `ticket_pct`). `None` = the mission's, or `battle::DEFAULT_TICKETS`
+    /// without one.
+    tickets: Option<u32>,
     /// The shell's reinforcement % (`con_mult`, 10..500, default 100):
     /// scales each team's calibrated map count (mission count on the legacy CLI),
-    /// or `tickets` without a mission
+    /// or the default count without a mission
     /// (queue TLO, `core::sim::scale_reinforcements`).
     ticket_pct: u32,
     /// The conquest time limit in minutes; 0 = Off (queue TLO).
@@ -1034,6 +1148,38 @@ fn file_name(p: &std::path::Path) -> Option<String> {
 }
 
 impl BattleSetup {
+    /// Every option at its default: no mission, no pinned spawn, the
+    /// retail hero rules. Callers set what differs with `..base`.
+    fn base(seed: u32, difficulty: core::skill::Difficulty, classes_dir: PathBuf) -> Self {
+        Self {
+            seed,
+            difficulty,
+            spawn: (0.0, 0.0),
+            spawn_set: false,
+            ai: None,
+            ai_cap: None,
+            team_size_pct: None,
+            xl: false,
+            tickets: None,
+            ticket_pct: 100,
+            time_limit: 0,
+            space_score_limit: core::sim::DEFAULT_SCORE_LIMIT,
+            cheats: core::sim::Cheats::default(),
+            teams: None,
+            classes_dir,
+            mission: None,
+            vehicle: None,
+            mission_file: None,
+            player_team: 0,
+            heroes: Some(core::sim::heroes::HeroRules::default()),
+            dlc_heroes: false,
+            netplay_rows: false,
+            opening_humans: [0; 2],
+            score_limit: core::sim::deathmatch::ASSAULT_SCORE_LIMIT,
+            gc: None,
+        }
+    }
+
     fn from_args(v: &ViewerArgs, seed: u32) -> Result<Self> {
         let mission_file = v.mission.clone().or_else(|| {
             (v.mode == "eli").then(|| {
@@ -1072,21 +1218,21 @@ impl BattleSetup {
             }
             _ => false,
         };
+        let classes_dir = v.classes.clone().unwrap_or_else(|| {
+            v.map
+                .parent()
+                .map(|p| p.join("classes"))
+                .unwrap_or_else(|| PathBuf::from("classes"))
+        });
         Ok(Self {
-            seed,
-            difficulty: v.difficulty.unwrap_or_default(),
             spawn: v.spawn,
             spawn_set: v.spawn_set,
-            targets: v.targets,
             ai: v.ai,
             ai_cap: v.ai_cap,
             team_size_pct: v.team_size.or(v.xl.then_some(100)),
             xl: v.xl,
             tickets: v.tickets,
-            tickets_set: v.tickets_set,
-            ticket_pct: 100,
             time_limit: v.time_limit,
-            space_score_limit: core::sim::DEFAULT_SCORE_LIMIT,
             cheats: v.cheats,
             teams: v
                 .teams
@@ -1097,22 +1243,13 @@ impl BattleSetup {
             vehicle: v.vehicle.clone(),
             mission_file: mission_file.as_deref().and_then(file_name),
             player_team: u8::from(own_seat),
-            heroes: Some(core::sim::heroes::HeroRules::default()),
             dlc_heroes: v.mode == "eli",
-            netplay_rows: false,
-            opening_humans: [0; 2],
             score_limit: if v.mode == "hunt" {
                 0
             } else {
                 core::sim::deathmatch::ASSAULT_SCORE_LIMIT
             },
-            classes_dir: v.classes.clone().unwrap_or_else(|| {
-                v.map
-                    .parent()
-                    .map(|p| p.join("classes"))
-                    .unwrap_or_else(|| PathBuf::from("classes"))
-            }),
-            gc: None,
+            ..Self::base(seed, v.difficulty.unwrap_or_default(), classes_dir)
         })
     }
 }

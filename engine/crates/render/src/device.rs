@@ -19,6 +19,9 @@ use std::thread::ThreadId;
 /// Format used for the headless render target (and thus PNG captures).
 pub const HEADLESS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 
+#[cfg(any(target_os = "android", feature = "test-support"))]
+pub(crate) const QUEST_MSAA_DEFAULT: bool = false;
+
 /// Whose turn it is to use Vulkan in this process, and how many renderers that
 /// thread holds.
 static GPU_TURN: (Mutex<Option<(ThreadId, u32)>>, Condvar) = (Mutex::new(None), Condvar::new());
@@ -246,11 +249,7 @@ impl Renderer {
         let turn = GpuTurn::take();
         let candidates = backend_order(wgpu::Backends::from_env(), cfg!(target_os = "windows"));
         #[cfg(target_os = "android")]
-        let candidates = if output.is_some() {
-            vec![wgpu::Backends::VULKAN]
-        } else {
-            candidates
-        };
+        let candidates = if output.is_some() { vec![wgpu::Backends::VULKAN] } else { candidates };
         let mut last_err = None;
         for (i, backends) in candidates.iter().copied().enumerate() {
             let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
@@ -425,8 +424,10 @@ impl Renderer {
             info.driver_info,
             caps.present_modes,
         );
-        let caps = AdapterCaps::of(&adapter);
-        Self::finish_init(
+        #[cfg(target_os = "android")]
+        let quest = output.is_some();
+        #[allow(unused_mut)]
+        let mut renderer = Self::finish_init(
             device,
             queue,
             Target::Window {
@@ -436,15 +437,20 @@ impl Renderer {
                 #[cfg(target_os = "android")]
                 instance,
                 #[cfg(target_os = "android")]
-                adapter,
+                adapter: adapter.clone(),
                 #[cfg(target_os = "android")]
                 output,
             },
             format,
             info,
-            caps,
+            adapter,
             turn,
-        )
+        )?;
+        #[cfg(target_os = "android")]
+        if quest {
+            renderer.configure_quest(QUEST_MSAA_DEFAULT);
+        }
+        Ok(renderer)
     }
 
     /// Headless renderer: offscreen `Rgba8UnormSrgb` target, no window or display
@@ -478,12 +484,26 @@ impl Renderer {
 
     /// Create the compositor-sized headless atlas for a stereo bench.
     pub fn new_headless_stereo(eye_width: u32, height: u32) -> Result<Self, RenderError> {
-        Self::new_headless(
+        #[allow(unused_mut)]
+        let mut renderer = Self::new_headless(
             eye_width
                 .checked_mul(2)
                 .ok_or_else(|| RenderError::BadTexture("stereo target width overflow".into()))?,
             height,
-        )
+        )?;
+        #[cfg(target_os = "android")]
+        {
+            #[cfg(feature = "test-support")]
+            let enabled = match std::env::var("OPENBF_TEST_QUEST_SAMPLES").as_deref() {
+                Ok("2") => true,
+                Ok("1") => false,
+                _ => QUEST_MSAA_DEFAULT,
+            };
+            #[cfg(not(feature = "test-support"))]
+            let enabled = QUEST_MSAA_DEFAULT;
+            renderer.configure_quest(enabled);
+        }
+        Ok(renderer)
     }
 
     /// Builds the offscreen atlas on the same device and queue as the OpenXR session.
@@ -497,7 +517,7 @@ impl Renderer {
         mono_rect: [u32; 4],
     ) -> Result<(Self, wgpu::Texture), RenderError> {
         let mono_rect = (mono_rect != [0, 0, size[0], size[1]]).then_some(mono_rect);
-        let renderer = Self::new_offscreen(
+        let mut renderer = Self::new_offscreen(
             adapter,
             device,
             queue,
@@ -506,11 +526,19 @@ impl Renderer {
             mono_rect,
             GpuTurn::take(),
         )?;
+        renderer.configure_quest(QUEST_MSAA_DEFAULT);
         let Target::Headless { texture, .. } = &renderer.target else {
             unreachable!()
         };
         let atlas = texture.clone();
         Ok((renderer, atlas))
+    }
+
+    #[cfg(any(target_os = "android", feature = "test-support"))]
+    pub(crate) fn configure_quest(&mut self, enabled: bool) {
+        self.texture_anisotropy = xr_anisotropy(&self.adapter);
+        self.quest_msaa = Some(enabled);
+        self.prepare_msaa();
     }
 
     #[cfg(target_os = "android")]
@@ -535,14 +563,20 @@ impl Renderer {
         }
         let info = adapter.get_info();
 
+        // For the HUD pass (Renderer::display_view_format), where the
+        // adapter takes view formats; OpenGL draws it as a window does there.
+        let display = AdapterCaps::of(adapter)
+            .view_formats
+            .then(|| format.remove_srgb_suffix());
         let texture = crate::resources::texture_2d(
             &device,
             "headless color",
             [width, height],
             format,
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            // For the HUD pass (`Renderer::display_view_format`).
-            &[format.remove_srgb_suffix()],
+            wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::COPY_DST,
+            display.as_slice(),
         );
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
 
@@ -555,10 +589,11 @@ impl Renderer {
                 width,
                 height,
                 mono_rect,
+                display,
             },
             format,
             info,
-            AdapterCaps::of(&adapter),
+            adapter.clone(),
             turn,
         )
     }
@@ -604,11 +639,28 @@ impl Renderer {
             &self.texture_bgl,
             &self.no_env,
             desc,
-            self.bc_upload,
-            u16::from(self.anisotropy()),
+            crate::texture::UploadCaps {
+                bc_gpu: self.bc_upload,
+                view_formats: self.view_formats_ok,
+            },
+            if self.texture_anisotropy > 1 {
+                if desc.srgb && desc.mips.len() > 1 && desc.wrap_v == crate::WrapV::Repeat {
+                    self.texture_anisotropy
+                } else {
+                    1
+                }
+            } else {
+                u16::from(self.anisotropy())
+            },
         )?;
         self.textures.push(tex);
         Ok(TextureHandle(self.textures.len() as u32 - 1))
+    }
+
+    /// True where a texture read as stored bytes (TextureDesc::display_bytes)
+    /// keeps a second, plain copy: the adapter takes no texture view formats.
+    pub fn copies_display_bytes(&self) -> bool {
+        !self.view_formats_ok
     }
 
     /// True when BC textures upload as blocks rather than decoded RGBA8.
@@ -712,6 +764,9 @@ impl Renderer {
             surface.configure(&self.device, config);
             self.depth_view = create_depth_texture(&self.device, width, height);
             self.world_scale.clear();
+            if let Some(m) = &mut self.msaa {
+                m.clear();
+            }
             self.forget_bloom_direct();
             self.water_reflect.clear();
         }
@@ -799,10 +854,7 @@ impl Renderer {
     /// and blends DISPLAY values (the HUD pass, `crate::hud`). `None` where
     /// the window surface cannot carry the second view format.
     pub fn display_view_format(&self) -> Option<wgpu::TextureFormat> {
-        match &self.target {
-            Target::Window { config, .. } => config.view_formats.first().copied(),
-            Target::Headless { .. } => Some(self.format.remove_srgb_suffix()),
-        }
+        self.target.display_format()
     }
 
     /// Escape hatch for the egui overlay, which builds its own renderer.
@@ -887,12 +939,32 @@ fn request_device(
     Ok((adapter, device, queue))
 }
 
+#[cfg(any(target_os = "android", feature = "test-support"))]
+fn xr_anisotropy(adapter: &wgpu::Adapter) -> u16 {
+    if adapter
+        .get_downlevel_capabilities()
+        .flags
+        .contains(wgpu::DownlevelFlags::ANISOTROPIC_FILTERING)
+    {
+        16
+    } else {
+        1
+    }
+}
+
 fn wanted_features(adapter: &wgpu::Adapter) -> wgpu::Features {
-    crate::gpu_timer::wanted_features(adapter)
-        | (adapter.features()
-            & (wgpu::Features::DEPTH32FLOAT_STENCIL8
-                | wgpu::Features::DEPTH_CLIP_CONTROL
-                | wgpu::Features::TEXTURE_COMPRESSION_BC))
+    let mut optional = wgpu::Features::DEPTH32FLOAT_STENCIL8
+        | wgpu::Features::DEPTH_CLIP_CONTROL
+        | wgpu::Features::TEXTURE_COMPRESSION_BC;
+    if cfg!(any(target_os = "android", feature = "test-support")) {
+        // WebGPU only guarantees 4x. Quest needs the adapter's native 2x formats.
+        optional |= wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES;
+    }
+    #[cfg(feature = "test-support")]
+    if std::env::var_os("OPENBF_TEST_QUEST_SAMPLES").is_some() {
+        optional |= wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS;
+    }
+    crate::gpu_timer::wanted_features(adapter) | (adapter.features() & optional)
 }
 
 /// BC textures upload as blocks when the device has the feature, unless
@@ -1080,6 +1152,22 @@ fn pick_alpha_mode(modes: &[wgpu::CompositeAlphaMode]) -> wgpu::CompositeAlphaMo
     }
 }
 
+/// Whether shaders on backend may load texels of a depth texture.
+pub(crate) fn depth_load(backend: wgpu::Backend) -> bool {
+    backend != wgpu::Backend::Gl
+}
+
+impl Target {
+    /// The non-sRGB view format the target lists, if any
+    /// ([Renderer::display_view_format]).
+    pub(crate) fn display_format(&self) -> Option<wgpu::TextureFormat> {
+        match self {
+            Target::Window { config, .. } => config.view_formats.first().copied(),
+            Target::Headless { display, .. } => *display,
+        }
+    }
+}
+
 /// What the adapter can do that a look asks for (`look.rs`).
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct AdapterCaps {
@@ -1087,8 +1175,14 @@ pub(crate) struct AdapterCaps {
     /// texture draws at 1x whatever the look asks.
     pub aniso: bool,
     /// A texture may list other view formats. OpenGL never can; there FXAA
-    /// is left out, as its world target needs a non-sRGB view.
+    /// and MSAA are left out, frame copies read in display bytes use a plain
+    /// copy (resources::display_copy), and passes that draw in display
+    /// values are left out.
     pub view_formats: bool,
+    /// A shader may load texels of a depth texture. OpenGL cannot (its
+    /// shading language has no such load); there the sun shadow map and the
+    /// sun flare are left out, and the energy dome has a hard ground edge.
+    pub depth_load: bool,
 }
 
 impl AdapterCaps {
@@ -1109,15 +1203,41 @@ impl AdapterCaps {
                 eprintln!("render: this adapter has no texture view formats; FXAA is off");
             });
         }
+        let depth_load = depth_load(adapter.get_info().backend);
+        if !depth_load {
+            static SAID: std::sync::Once = std::sync::Once::new();
+            SAID.call_once(|| {
+                eprintln!("render: this adapter cannot load depth texels; sun shadows and sun flare are off");
+            });
+        }
         Self {
             aniso,
             view_formats,
+            depth_load,
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_opengl_lacks_depth_texel_loads() {
+        use wgpu::Backend::*;
+        for b in [Vulkan, Metal, Dx12, BrowserWebGpu] {
+            assert!(super::depth_load(b), "{b:?}");
+        }
+        assert!(!super::depth_load(Gl));
+    }
+
+    #[test]
+    fn only_a_texture_read_as_display_bytes_is_copied_without_view_formats() {
+        use crate::texture::Display;
+        assert_eq!(Display::for_adapter(true, false), Display::View);
+        assert_eq!(Display::for_adapter(true, true), Display::View);
+        assert_eq!(Display::for_adapter(false, true), Display::Copy);
+        assert_eq!(Display::for_adapter(false, false), Display::Unused);
+    }
+
     #[test]
     fn only_one_thread_holds_a_gpu_turn_and_that_thread_may_take_another() {
         use super::GpuTurn;

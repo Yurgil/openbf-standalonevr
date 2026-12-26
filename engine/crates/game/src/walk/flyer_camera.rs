@@ -4,7 +4,7 @@ use core::fmath;
 use core::fmath::FloatExt;
 use core::soldier::GroundRules;
 use core::vehicle::hover::{quat_x, quat_y};
-use core::vehicle::{Vehicle, VehicleHandle, VehicleKind};
+use core::vehicle::{SeatKind, Vehicle, VehicleHandle, VehicleKind};
 
 const BF2_TILT: f32 = 0.087_665;
 const BF1_AIM_TENSION: f32 = 30.0;
@@ -207,14 +207,21 @@ pub fn camera_at(position: Vec3, rot: Quat, fov_y: f32) -> Camera {
 }
 
 impl WalkSim {
-    fn flyer_pilot(&self) -> Option<(&Vehicle, VehicleHandle)> {
+    fn flyer_chase(&self) -> Option<(&Vehicle, VehicleHandle, SeatKind)> {
         if self.sim.seat_zoom(self.player).is_some() {
             return None;
         }
         let mount = self.sim.unit(self.player)?.mount?;
         let v = self.sim.vehicle(mount.vehicle)?;
-        (matches!(v.kind, VehicleKind::Flyer | VehicleKind::Hover) && mount.seat == 0)
-            .then_some((v, mount.vehicle))
+        // An unarmed space passenger has no gun pivot. Use the ship's
+        // chase view so boarding never puts the camera inside its hull.
+        let seat = v.seats.get(usize::from(mount.seat))?.kind;
+        match (v.kind, seat) {
+            (VehicleKind::Flyer | VehicleKind::Hover, SeatKind::Pilot) => {}
+            (VehicleKind::Flyer, SeatKind::Passenger(_)) if self.sim.space_round() => {}
+            _ => return None,
+        }
+        Some((v, mount.vehicle, seat))
     }
 
     /// The body frame a pilot's camera hangs on: the craft or hover untilted.
@@ -241,7 +248,7 @@ impl WalkSim {
     }
 
     pub(super) fn flyer_fov(&self) -> Option<f32> {
-        let (_, handle) = self.flyer_pilot()?;
+        let (_, handle, _) = self.flyer_chase()?;
         self.cam_flyer
             .filter(|c| c.vehicle == handle)
             .map(|c| c.fov)
@@ -302,7 +309,7 @@ impl WalkSim {
     }
 
     pub(super) fn flyer_seat_camera(&self) -> Option<(Camera, Option<Track>)> {
-        let (v, handle) = self.flyer_pilot()?;
+        let (v, handle, _) = self.flyer_chase()?;
         let section = self.flyer_section(v);
         let frame = Self::pilot_frame(v);
         let held = self.cam_flyer.filter(|c| c.vehicle == handle);
@@ -315,7 +322,7 @@ impl WalkSim {
     }
 
     pub(super) fn next_cam_flyer(&self, previous: Vec3) -> Option<FlyerCam> {
-        let (v, handle) = self.flyer_pilot()?;
+        let (v, handle, seat) = self.flyer_chase()?;
         let section = self.flyer_section(v);
         let frame = Self::pilot_frame(v);
         let view = Self::pilot_view(v, frame, &section);
@@ -338,7 +345,13 @@ impl WalkSim {
         } else {
             section.move_tension
         };
-        let from = held.map_or(previous, |c| c.eye);
+        // Do not fly in from the spawn camera when joining a moving ship.
+        // Once aboard, passenger and pilot share the same camera history.
+        let from = match held {
+            Some(c) => c.eye,
+            None if matches!(seat, SeatKind::Passenger(_)) => settled,
+            None => previous,
+        };
         let eye = kept_eye(within_snap(center, from), from, settled, rot, &move_tension);
         let goal = section.fov_at(self.flyer_speed_fraction(v, &section));
         let was = self
@@ -424,7 +437,13 @@ impl WalkSim {
         frame: Mat4,
         rot: Quat,
     ) -> (Vec3, Track) {
+        // OURS: the frame hangs on the seat's MountPos, which can sit well off
+        // the hull (BF1 TIE bomber seat 1: 15 m behind), so the pull point is
+        // kept on the vehicle's side of the sheet as the pilot's is. That
+        // MountPos is the pivot was read from the original (BF1 FUN_00225cd8,
+        // K+0x10f0), not run. trace: the original's seat 1 camera on Kashyyyk 1.
         let target = frame.transform_point3(Vec3::Y * CAMERA_PULL_Y);
+        let target = self.pull_point_on_own_side(v, target);
         let ideal = frame.transform_point3(section.center) + rot * section.offset;
         self.settle_camera(CamKind::Seat, target, ideal, v.instance, Some(handle))
     }
@@ -921,6 +940,28 @@ mod tests {
         let player = w.player;
         w.sim.exit_vehicle(player);
         assert!(w.next_cam_flyer(w.camera().position).is_none());
+    }
+
+    #[test]
+    fn a_space_passenger_starts_on_the_ship_without_a_pan_from_the_map() {
+        let (mut w, h) = tie_pilot();
+        w.sim
+            .landing_regions
+            .push(core::region::Region::sphere(Vec3::ZERO, 10.0));
+        w.sim.unseat_unit(w.player);
+        w.sim
+            .vehicle_mut(h)
+            .unwrap()
+            .seats
+            .push(core::vehicle::Seat {
+                kind: SeatKind::Passenger(0),
+                occupant: None,
+            });
+        assert!(w.sim.seat_unit(w.player, h, 1));
+        let start = w.flyer_seat_camera().unwrap().0.position;
+        let previous = start + Vec3::X * 80.0;
+        let eye = w.next_cam_flyer(previous).unwrap().eye;
+        assert!(eye.abs_diff_eq(start, 1e-3));
     }
 
     #[test]

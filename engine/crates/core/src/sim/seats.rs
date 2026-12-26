@@ -616,6 +616,19 @@ impl Sim {
             if !setup.boardable.get(i).copied().unwrap_or(false) {
                 return None;
             }
+            // Reserve the last passenger place on the human side for
+            // boarding from the spawn map. The AI still crews every gun.
+            if unit.controller == Controller::Ai
+                && matches!(s.kind, SeatKind::Passenger(_))
+                && i + 1 == v.seats.len()
+                && self.space_transport(v)
+                && self
+                    .humans_per_team()
+                    .get(usize::from(unit.team))
+                    .is_some_and(|&n| n > 0)
+            {
+                return None;
+            }
             let free = match s.occupant {
                 None => true,
                 Some(o) => player && self.unit(o).is_some_and(|x| !x.is_player),

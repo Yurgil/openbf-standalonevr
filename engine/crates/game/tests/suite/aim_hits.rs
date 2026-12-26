@@ -81,6 +81,10 @@ fn range(
             walk.step_tick(&[PadState::default()]);
         }
     };
+    let immune = (
+        walk.sim.units[pi].consts.collision_damage_immune,
+        walk.sim.unit(h).unwrap().consts.collision_damage_immune,
+    );
     let tries = layout.cps.iter().flat_map(|c| {
         [
             Vec3::new(8.0, 1.0, 8.0),
@@ -107,7 +111,11 @@ fn range(
         if !walk.sim.units[pi].alive {
             break;
         }
+        // Dropped into place by hand: no landing damage (since the PS2
+        // landing rule, each drop of the search hurt and killed the player).
+        walk.sim.units[pi].consts.collision_damage_immune = true;
         let u = walk.sim.unit_mut(h).unwrap();
+        u.consts.collision_damage_immune = true;
         u.soldier.pos = base + dir * dist + Vec3::Y * 0.5;
         u.soldier.vel = Vec3::ZERO;
         settle(&mut walk);
@@ -140,6 +148,8 @@ fn range(
         if (e.y - p.y).abs() < 1.5 && clear {
             let d = e - p;
             let dir = Vec3::new(d.x, 0.0, d.z).normalize();
+            walk.sim.units[pi].consts.collision_damage_immune = immune.0;
+            walk.sim.unit_mut(h).unwrap().consts.collision_damage_immune = immune.1;
             let mut r = Range {
                 walk,
                 vis,
@@ -421,136 +431,6 @@ fn shots_beside_the_body_miss() {
     }
 }
 
-/// Möller-Trumbore, the nearest t.
-fn ray_tri(o: Vec3, d: Vec3, t: &[Vec3; 3]) -> Option<f32> {
-    let (e1, e2) = (t[1] - t[0], t[2] - t[0]);
-    let p = d.cross(e2);
-    let det = e1.dot(p);
-    if det.abs() < 1e-9 {
-        return None;
-    }
-    let inv = 1.0 / det;
-    let s = o - t[0];
-    let u = s.dot(p) * inv;
-    if !(0.0..=1.0).contains(&u) {
-        return None;
-    }
-    let q = s.cross(e1);
-    let v = d.dot(q) * inv;
-    if v < 0.0 || u + v > 1.0 {
-        return None;
-    }
-    let t = e2.dot(q) * inv;
-    (t > 0.0).then_some(t)
-}
-
-/// The probe behind the finding that the prims are not the cause (not a
-/// check): parallel rays along the lane on a 5 cm grid across each Yavin
-/// class's drawn body, standing and crouched; `#` drawn and hit, `D` drawn
-/// but no prim (the arms and the rifle held out), `P` a prim where nothing
-/// is drawn. The drawn torso is inside the prims for every class.
-#[test]
-#[ignore = "probe: prints the census"]
-fn probe_drawn_body_against_the_prims() {
-    const ALL: [&str; 5] = [
-        "all_inf_soldier",
-        "all_inf_vanguard",
-        "all_inf_pilot",
-        "all_inf_marksman",
-        "all_inf_smuggler",
-    ];
-    const IMP: [&str; 5] = [
-        TROOPER,
-        "imp_inf_shock_trooper",
-        "imp_inf_pilotatst",
-        "imp_inf_scout_trooper",
-        "imp_inf_dark_trooper",
-    ];
-    for (shooter, targets, sides) in [
-        ("all_inf_soldier", IMP, SIDES),
-        (TROOPER, ALL, ["imp", "all"]),
-    ] {
-        for target in targets {
-            let Some(mut r) = range(MAP, "bf1", sides, shooter, target, 30.0) else {
-                eprintln!("skip: no bake");
-                return;
-            };
-            for stance in [Stance::Stand, Stance::Crouch] {
-                r.walk.sim.unit_mut(r.enemy).unwrap().soldier.stance = stance;
-                for _ in 0..20 {
-                    r.tick(0);
-                }
-                let (tris, _) = r.drawn();
-                let u = r.walk.sim.unit(r.enemy).unwrap();
-                let (prims, feet) = (u.bolt_prims(), u.soldier.pos);
-                let side = Vec3::Y.cross(r.dir).normalize();
-                let mut n = [0; 3];
-                for iy in (0..23).rev() {
-                    let mut row = String::new();
-                    for ix in -10..=10 {
-                        let o = feet + Vec3::Y * (iy as f32 * 0.1) + side * (ix as f32 * 0.1)
-                            - r.dir * 20.0;
-                        let dm = tris.iter().any(|t| ray_tri(o, r.dir, t).is_some());
-                        let sm = prims.hit(o, r.dir, 40.0).is_some();
-                        let (c, k) = match (dm, sm) {
-                            (true, true) => ('#', 0),
-                            (true, false) => ('D', 1),
-                            (false, true) => ('P', 2),
-                            _ => ('.', 3),
-                        };
-                        if k < 3 {
-                            n[k] += 1;
-                        }
-                        row.push(c);
-                    }
-                    println!("{:4.1} {row}", iy as f32 * 0.1);
-                }
-                println!(
-                    "{target} {stance:?}: both {}, drawn only {}, prims only {}",
-                    n[0], n[1], n[2]
-                );
-            }
-        }
-    }
-}
-
-/// The probe behind the before / after table (not a check): hit (its
-/// damage) or miss, per shooter, distance, standing / running, chest /
-/// belly and frame.
-#[test]
-#[ignore = "probe: prints hit or miss"]
-fn probe_table() {
-    for (shooter, scoped) in [
-        ("all_inf_marksman", false),
-        ("all_inf_marksman", true),
-        ("all_inf_soldier", false),
-    ] {
-        for dist in [40.0, 70.0, 85.0, 100.0, 120.0, 150.0] {
-            let Some(mut r) = range(MAP, "bf1", SIDES, shooter, TROOPER, dist) else {
-                eprintln!("skip: no bake");
-                return;
-            };
-            if scoped {
-                r.scope_in();
-            }
-            let mut out = String::new();
-            for (run, label) in [(0.0, "still"), (1.0, "run")] {
-                for aim in [Aim::Chest, Aim::Belly] {
-                    let hits: Vec<String> = [0.0, 0.5, 0.99]
-                        .iter()
-                        .map(|&a| {
-                            shot(&mut r, run, a, aim, false)
-                                .map_or("-".into(), |d| format!("{d:.0}"))
-                        })
-                        .collect();
-                    out += &format!(" {label}/{aim:?}:{}", hits.join(","));
-                }
-            }
-            println!("{shooter} scoped {scoped} at {dist} m:{out}");
-        }
-    }
-}
-
 /// One shot from a controller swinging the reticle across a standing enemy
 /// (2026-10-29): the right stick held at `rx` (the pad's value), the frame
 /// `alpha` of the way into the next tick (the window's blend on), the press
@@ -698,4 +578,193 @@ fn a_swinging_controller_beside_the_body_still_misses() {
             }
         }
     }
+}
+
+/// The angle between two directions, good to 1e-7 rad (`angle_between`'s
+/// acos is not, near 0).
+fn angle(a: Vec3, b: Vec3) -> f32 {
+    a.cross(b).length().atan2(a.dot(b))
+}
+
+/// One press from a swinging controller (`swing_shot`'s, without the turn
+/// back): the drawn frame's reticle ray, then the shot the press fired.
+/// The drawn origin and the drawn point the shot must go to (`Sim::aim_hit`
+/// of the drawn aim), the shot's origin and direction. `release`: the
+/// trigger is held from before the swing and the shot is its release's (a
+/// charge weapon's).
+fn swing_press(r: &mut Range, rx: f32, alpha: f32, release: bool) -> ((Vec3, Vec3), (Vec3, Vec3)) {
+    const DT: f32 = core::TICK_DT;
+    let pi = r.player();
+    let w = &mut r.walk.sim.units[pi].weapon;
+    (w.clip, w.reload_timer) = (w.clip.max(50), 0.0);
+    r.walk.blend.on = true;
+    let pad = |b: u32| PadState {
+        buttons: b,
+        rx: PadState::quantize(rx),
+        ..Default::default()
+    };
+    // Held through the swing for a release; up for a press.
+    let (held, edge) = if release {
+        (buttons::FIRE, 0)
+    } else {
+        (0, buttons::FIRE)
+    };
+    for _ in 0..35 {
+        r.tick(0);
+    }
+    for _ in 0..u32::from(release) * 2 {
+        r.tick(held);
+    }
+    // The window saw the hold begin and a tick took its press.
+    r.walk.blend.stamp(PadState {
+        buttons: held,
+        ..Default::default()
+    });
+    r.walk.blend.consumed(1);
+    let lag = (alpha * DT - r.walk.accum()).rem_euclid(DT);
+    r.walk.advance(
+        lag,
+        &[PadState {
+            buttons: held,
+            ..Default::default()
+        }],
+    );
+    // Swing onto the chest: a tick of turn short of it.
+    r.aim_at(r.bone("ribcage"));
+    let me = &mut r.walk.sim.units[pi].soldier;
+    me.yaw += rx.signum() * 0.01;
+    r.walk.advance(DT, &[pad(held)]);
+    r.pose(DT);
+    if r.walk.sim.assist_intensity >= 1.0 {
+        let slot = r
+            .walk
+            .sim
+            .players
+            .iter()
+            .position(|p| *p == Some(r.walk.player));
+        let magnet = slot.and_then(|k| r.walk.sim.magnet[k]);
+        assert!(magnet.is_some(), "the assist has a magnet before the edge");
+    }
+    game::render_blend::blend_in_looking(&mut r.walk, &pad(held));
+    let u = &r.walk.sim.units[pi];
+    let from = if u.scope_path() {
+        u.scope_point(r.walk.sim.ground_rules)
+    } else {
+        u.fire_point()
+    };
+    let drawn = (from, r.walk.sim.aim_hit(pi));
+    r.walk.blend_out();
+    r.walk.blend.stamp(pad(held));
+    let p = r.walk.blend.stamp(pad(edge));
+    let ticks = r.walk.advance(DT, &[p]);
+    r.walk.blend.consumed(ticks);
+    r.pose(DT);
+    let shot = r
+        .walk
+        .sim
+        .events
+        .iter()
+        .find_map(|e| match e {
+            Event::Shot {
+                unit, origin, dir, ..
+            } if *unit == r.walk.player => Some((*origin, *dir)),
+            _ => None,
+        })
+        .expect("the shot fired");
+    for _ in 0..30 {
+        r.tick(0);
+    }
+    (drawn, shot)
+}
+
+/// The maintainer's rule (2026-12-16): a shot goes exactly where the
+/// reticle is drawn, assist on or off. The marksman swings a pad stick of
+/// +-0.2 and +-0.5 across a trooper at 80 m and presses in frames 0, 1/4,
+/// 1/2 and 3/4 into the next tick's turn, in third person, first person and
+/// scoped at x2 and x8: the shot leaves where the drawn frame's shot would
+/// and toward the drawn reticle's point, within 0.1 mrad. Before, with the
+/// assist on, the press refilled the pull timer and the tick turned past
+/// the drawn reticle: up to 2.8 mrad (22 cm at 80 m) at frame 3/4. With it
+/// off, the fire lag's 1/255 steps left up to 0.13 mrad.
+#[test]
+fn the_shot_leaves_along_the_drawn_reticle_ray() {
+    let Some(mut r) = range(MAP, "bf1", SIDES, "all_inf_marksman", TROOPER, 80.0) else {
+        eprintln!("skip: no bake");
+        return;
+    };
+    let pi = r.player();
+    let mut worst = (0.0f32, String::new());
+    for view in ["third person", "first person", "x2", "x8"] {
+        match view {
+            "first person" => r.walk.sim.units[pi].first_person = true,
+            "x2" => {
+                r.walk.sim.units[pi].first_person = false;
+                r.scope_in();
+            }
+            "x8" => {
+                r.tick(buttons::ZOOM);
+                for _ in 0..15 {
+                    r.tick(0);
+                }
+            }
+            _ => {}
+        }
+        for intensity in [0.0, 1.0] {
+            r.walk.sim.assist_intensity = intensity;
+            for rx in [0.2, -0.2, 0.5, -0.5] {
+                for alpha in SWING_FRAMES {
+                    r.walk.sim.unit_mut(r.enemy).unwrap().health.cur = 1.0e6;
+                    let ((from, to), (o, d)) = swing_press(&mut r, rx, alpha, false);
+                    let what = format!("{view} assist {intensity} rx {rx} frame {alpha}");
+                    assert!(o.distance(from) < 1e-3, "{what}: left {o}, drawn {from}");
+                    let off = angle(d, to - o);
+                    if off > worst.0 {
+                        worst = (off, what.clone());
+                    }
+                    assert!(off < 1e-4, "{what}: {off} rad off the drawn reticle");
+                }
+            }
+        }
+    }
+    eprintln!("worst {} rad: {}", worst.0, worst.1);
+}
+
+/// The same rule for a charge weapon, which fires on the trigger's release
+/// (`WeaponClass::max_pressed_time`): the marksman's rifle made a charge
+/// weapon, held from before the swing and let go in frames 0, 1/4, 1/2 and
+/// 3/4 into the next tick's turn, third person, assist on and off: the
+/// shot leaves where the drawn frame's would and toward the drawn
+/// reticle's point within 0.1 mrad. Before, a release fired after the
+/// tick's whole turn (no fire lag was stamped on it: the shot left 7 mm
+/// from the drawn fire point); and with the lag but this tick's reticle
+/// pick, 5.4 mrad off at a stick of 0.5 (the held trigger's wider cone kept
+/// a pick the release lost, so the drawn point was abreast of the trooper
+/// and the shot's 100 m past).
+#[test]
+fn a_charge_release_leaves_along_the_drawn_reticle_ray() {
+    let Some(mut r) = range(MAP, "bf1", SIDES, "all_inf_marksman", TROOPER, 80.0) else {
+        eprintln!("skip: no bake");
+        return;
+    };
+    let pi = r.player();
+    let wc = r.walk.sim.units[pi].weapon_class;
+    r.walk.sim.weapon_classes[wc].max_pressed_time = 1.0;
+    let mut worst = (0.0f32, String::new());
+    for intensity in [0.0, 1.0] {
+        r.walk.sim.assist_intensity = intensity;
+        for rx in [0.2, -0.2, 0.5, -0.5] {
+            for alpha in SWING_FRAMES {
+                r.walk.sim.unit_mut(r.enemy).unwrap().health.cur = 1.0e6;
+                let ((from, to), (o, d)) = swing_press(&mut r, rx, alpha, true);
+                let what = format!("assist {intensity} rx {rx} frame {alpha}");
+                assert!(o.distance(from) < 1e-3, "{what}: left {o}, drawn {from}");
+                let off = angle(d, to - o);
+                if off > worst.0 {
+                    worst = (off, what.clone());
+                }
+                assert!(off < 1e-4, "{what}: {off} rad off the drawn reticle");
+            }
+        }
+    }
+    eprintln!("worst {} rad: {}", worst.0, worst.1);
 }

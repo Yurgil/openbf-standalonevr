@@ -616,3 +616,5 @@ fn scripted_battle_with_single_post_skips_spawn_map() {
     );
     assert_eq!(s.spawn_stage[0], SpawnStage::Accepted);
 }
+
+mod boarding;

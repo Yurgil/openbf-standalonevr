@@ -300,9 +300,10 @@ impl Sim {
                 ShotTrigger::Primary
             }
         });
+        let channel = usize::from(held_slot.is_some());
         let quest_shot = self.weapon_classes[class]
             .uses_tracked_aim()
-            .then(|| self.tracked_shot(i, usize::from(held_slot.is_some())))
+            .then(|| self.tracked_shot(i, channel))
             .flatten();
         let tracked = tracked
             .filter(|_| matches!(u.controller, Controller::Player { .. }) && u.droideka.is_none())
@@ -334,6 +335,11 @@ impl Sim {
         };
         let tracked_frame =
             (tracked.is_some() || quest_shot.is_some()).then_some((origin, (fwd, right, up)));
+        // Use the same two seeded triangular samples as a stock round. Only
+        // the local infantry ray that actually won the selection can widen.
+        let extra_spread = self.tracked_infantry.as_ref()
+            .filter(|_| quest_shot.is_some() && tracked.is_none())
+            .map_or(0.0, |input| f32::from(input.extra_spread_mdeg[channel]) * (crate::weapon::DEG / 1000.0));
         let who = Shooter {
             owner: unit,
             team: self.units[i].team,
@@ -430,8 +436,8 @@ impl Sim {
                 fwd,
                 right,
                 up,
-                spec.pitch_spread,
-                spec.yaw_spread,
+                spec.pitch_spread + extra_spread,
+                spec.yaw_spread + extra_spread,
                 spec.tilt,
             );
             let wc = &self.weapon_classes[stage];

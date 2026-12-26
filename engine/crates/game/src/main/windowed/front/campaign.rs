@@ -210,6 +210,9 @@ pub(super) fn planet_for_frame(
         if front.gal.is_none() && !front.gal_load_failed {
             front.gal = super::gal::GalPlanetView::load(assets_dir, renderer);
             front.gal_load_failed = front.gal.is_none();
+            if front.gal_load_failed {
+                renderer.unload_scene();
+            }
         }
         if let Some(gal) = front.gal.as_mut() {
             (renderer.time, renderer.water_time) =
@@ -227,8 +230,7 @@ pub(super) fn planet_for_frame(
     } else {
         front.gal_load_failed = false;
         if front.gal.take().is_some() {
-            renderer.clear_scene();
-            renderer.set_particles(Vec::new());
+            renderer.unload_scene();
         }
         (Camera::default(), Vec::new())
     }

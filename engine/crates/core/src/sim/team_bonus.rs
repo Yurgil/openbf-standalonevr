@@ -241,18 +241,8 @@ impl TeamBonuses {
         }
     }
 
-    /// Record the starting max reinforcements for `team`'s Garrison check.
-    /// Optional: if unset, the first tick latches `battle.teams[team].reinforcements`.
-    pub fn set_garrison_initial(&mut self, team: u8, initial: f32) {
-        if let Some(slot) = self.garrison_initial.get_mut(usize::from(team)) {
-            *slot = Some(initial);
-        }
-    }
-
     pub fn active_for(&self, team: u8) -> &[TeamBonusConfig] {
-        self.teams
-            .get(usize::from(team))
-            .map_or(&[], Vec::as_slice)
+        self.teams.get(usize::from(team)).map_or(&[], Vec::as_slice)
     }
 
     pub fn has(&self, team: u8, kind: TeamBonusKind) -> bool {
@@ -333,10 +323,6 @@ impl TeamBonuses {
         self.has(team, TeamBonusKind::SensorArray)
     }
 
-    pub fn has_autoturrets(&self, team: u8) -> bool {
-        self.has(team, TeamBonusKind::Autoturrets)
-    }
-
     pub fn garrison_fired(&self, team: u8) -> bool {
         self.garrison_fired
             .get(usize::from(team))
@@ -406,7 +392,9 @@ impl Sim {
         if let Some(permille) = self.team_bonuses.sabotage_permille_against(owner_team) {
             let scale = permille as f32 / 1000.0;
             let floor = vehicle.health.max.fmin(1.0);
-            vehicle.health.cur = (vehicle.health.max * scale).fmin(vehicle.health.max).fmax(floor);
+            vehicle.health.cur = (vehicle.health.max * scale)
+                .fmin(vehicle.health.max)
+                .fmax(floor);
         }
     }
 
@@ -420,8 +408,7 @@ impl Sim {
             if !u.alive {
                 continue;
             }
-            if let Some(permille_per_sec) = self.team_bonuses.bacta_regen_permille_per_sec(u.team)
-            {
+            if let Some(permille_per_sec) = self.team_bonuses.bacta_regen_permille_per_sec(u.team) {
                 if permille_per_sec > 0 && u.health.cur < u.health.max {
                     let heal = u.health.max * (permille_per_sec as f32 / 1000.0) * dt;
                     u.health.cur = (u.health.cur + heal).fmin(u.health.max);
@@ -715,7 +702,8 @@ mod tests {
             ..HeroRules::default()
         };
         s.heroes = Some(Heroes::with_rules([Some(1), Some(1)], rules).unwrap());
-        s.spawn(&UnitSpec::player_in_slot(0, 0, Vec3::ZERO)).unwrap();
+        s.spawn(&UnitSpec::player_in_slot(0, 0, Vec3::ZERO))
+            .unwrap();
         s.spawn(&UnitSpec::trooper(1, Vec3::new(10.0, 0.0, 0.0)))
             .unwrap();
         // Team 0 has Leader (unlock after 2 s); team 1 has no Leader.

@@ -286,7 +286,7 @@ fn quest_gc_packed_round_trip() {
     else {
         panic!("cannot name a new save");
     };
-    gc_save_name::save_named(&mut gc, &mut menus.galactic, &dir, "Quest", None, "Quest1");
+    gc_save_name::save_named(&mut gc, &mut menus.galactic, &dir, "Quest", None, "Quest1").unwrap();
     assert_eq!(gc.save_id.as_deref(), Some("Quest1"));
     let disk = galactic::read_save(&dir.join("Quest1.gcs")).unwrap();
     assert_eq!(&disk, gc.state.as_ref().unwrap());

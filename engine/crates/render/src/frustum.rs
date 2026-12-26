@@ -8,7 +8,7 @@
 //! byte-identical with it on, which is the real proof.
 //!
 //! What is NOT culled, and why:
-//! - Sky shells: they are centred on the camera by construction.
+//! - Sky shells keep their own depth convention. Only side planes are tested in stereo.
 //! - Skinned draws: an animated pose leaves the bind-pose AABB, so culling
 //!   them needs a per-frame bound the animator does not yet produce. At the
 //!   measured cost (about 1.7 us per skinned draw on the dGPU) they are also
@@ -45,6 +45,29 @@ impl Frustum {
             }
         }
         Frustum { planes }
+    }
+
+    /// Are all of `points` past the same side of the view (left, right, top or
+    /// bottom) by over `margin` metres? A triangle of them then covers no
+    /// pixel. False when unsure, and for a point that is not a number.
+    pub fn past_a_side(&self, points: impl Iterator<Item = Vec3> + Clone, margin: f32) -> bool {
+        self.planes[..4].iter().any(|p| {
+            let n = p.truncate();
+            points.clone().all(|v| n.dot(v) + p.w < -margin)
+        })
+    }
+
+    /// The eye and its sky bloom replay share x, y and w, but not z.
+    /// Keep boxes touching any side and allow for round-off in the two
+    /// matrix products used to project each vertex on the GPU.
+    pub(crate) fn sky_outside(&self, lo: Vec3, hi: Vec3) -> bool {
+        let center = (lo + hi) * 0.5;
+        let extent = (hi - lo) * 0.5;
+        let margin = 0.01 + 32.0 * f32::EPSILON * (center.abs() + extent).max_element();
+        self.planes[..4].iter().any(|p| {
+            let n = p.truncate();
+            n.dot(center) + p.w + n.abs().dot(extent) < -margin
+        })
     }
 
     /// True if any part of the world-space AABB may be inside. Conservative:
@@ -101,6 +124,29 @@ mod tests {
         // Looking down -Z from the origin, 60 degrees vertical, 1:1 aspect.
         let proj = Mat4::perspective_rh(60f32.to_radians(), 1.0, 0.1, 1000.0);
         proj * Mat4::IDENTITY
+    }
+
+    #[test]
+    fn sky_keeps_depth_clipped_and_grazing_boxes_for_bloom() {
+        let f = Frustum::from_view_proj(&cam_vp());
+        let distant = Vec3::new(0.0, 0.0, -2000.0);
+        assert!(!f.intersects_aabb(distant, distant));
+        assert!(!f.sky_outside(distant, distant));
+        assert!(!f.sky_outside(-Vec3::ONE, Vec3::ONE));
+        let edge = Vec3::new(1.0, 0.0, -3f32.sqrt());
+        assert!(!f.sky_outside(edge, edge + Vec3::X));
+        assert!(f.sky_outside(Vec3::Z, Vec3::Z * 2.0));
+    }
+
+    #[test]
+    fn sky_side_planes_follow_each_eye_and_the_moving_model() {
+        let right = Frustum::from_view_proj(&(cam_vp() * Mat4::from_translation(-Vec3::X * 0.04)));
+        let left = Frustum::from_view_proj(&(cam_vp() * Mat4::from_translation(Vec3::X * 0.04)));
+        let model = Mat4::from_translation(Vec3::new(1.0, 0.0, -3f32.sqrt()))
+            * Mat4::from_rotation_y(0.3);
+        let (lo, hi) = transformed_aabb(&model, -Vec3::splat(0.005), Vec3::splat(0.005));
+        assert!(left.sky_outside(lo, hi));
+        assert!(!right.sky_outside(lo, hi));
     }
 
     #[test]

@@ -268,13 +268,23 @@ fn ms(t: Instant) -> f64 {
 }
 
 pub(super) fn run(v: &ViewerArgs, output: &std::path::Path) -> Result<()> {
+    let mut setup = BattleSetup::from_args(v, v.seed)?;
+    // The shell merges the layers requested by the selected campaign script.
+    // Omitting them here benchmarks a different world on the same map.
+    let layers = match &setup.mission {
+        Some(mission) if v.mode == "campaign" => {
+            setup.player_team = mission.initial_player_team();
+            setup.score_limit = 0;
+            &mission.layers[..]
+        }
+        _ => &[],
+    };
     let t = Instant::now();
-    let (scene, load) = game::assets::load_battle_scene(&v.map, &v.mode)?;
+    let (scene, load) = game::assets::load_battle_scene_with_layers(&v.map, &v.mode, layers)?;
     if let Some((path, Err(e))) = &load.common {
         return Err(anyhow!("common assets {}: {e:#}", path.display()));
     }
     let load_ms = ms(t);
-    let setup = BattleSetup::from_args(v, v.seed)?;
     let t = Instant::now();
     let total = std::env::var_os("OPENBF_BENCH_TOTAL_PER_SIDE").is_some();
     let counts = if total {
@@ -375,6 +385,7 @@ pub(super) fn run(v: &ViewerArgs, output: &std::path::Path) -> Result<()> {
     }
     let sim_hash = format!("{:016x}", walk.sim.hash());
     let mut report = json!({
+        "mission": v.mission, "layers": layers, "mode": v.mode,
         "schema": 3, "map": v.map, "seed": v.seed, "size": [v.size.0, v.size.1],
         "ai": v.ai, "initial_alive": initial_alive, "alive_after_sim": alive(&walk),
         "total_per_side": total,
@@ -489,7 +500,7 @@ fn render(
     super::apply_forced_tier(
         &mut r,
         &mut gpu,
-        Some(&mut frame.fx),
+        Some((&mut frame.fx, &mut frame.vis)),
         v.bench_scale.is_some(),
     );
     frame.vehicle_vis.preload(&mut r, &walk.sim);
@@ -519,6 +530,23 @@ fn render(
     }
     report["camera"] = json!(view.cam);
     if fixed_stereo {
+        // A tick-only benchmark deliberately skips effects. Optionally advance
+        // the loaded world before freezing it so A/B includes live effects,
+        // character poses and projectiles from the same combat tick.
+        if let Ok(ticks) = std::env::var("OPENBF_STEREO_FX_TICKS") {
+            let ticks: u32 = ticks.parse().context("invalid OPENBF_STEREO_FX_TICKS")?;
+            let scripted = std::env::var("OPENBF_BENCH_PLAYER").as_deref() == Ok("script");
+            for _ in 0..ticks {
+                let mut pads = seats.pads(walk);
+                if scripted {
+                    pads[0] = scripted_pad(walk.sim.tick as u32);
+                }
+                step_world(v, &mut gpu, walk, &mut frame, &pads, &mut []);
+            }
+            report["fx_ticks"] = json!(ticks);
+            report["render_hash"] = json!(format!("{:016x}", walk.sim.hash()));
+            report["render_alive"] = json!(alive(walk));
+        }
         let states = pricing_states()?.context("fixed stereo requires OPENBF_FRAMEAB")?;
         return price_stereo(&view, &mut r, &mut gpu, walk, &mut frame, &states, report);
     }
@@ -706,8 +734,9 @@ fn price_states(
     // with two pipelined runs, --graphics-tier low against medium.
     let base_look = drawn_look(r, gpu);
     let base_bias = frame.fx.tier_lod_bias;
-    // An `aniso:` or `aa:` state draws the tier's look, or the run's, at
-    // that anisotropy or edge smoothing.
+    // An `aniso:`, `aa:`, `msaa:`, `soft:`, `px:`, `csm:`, `pcf:`, `water:`, `hdr:` or `bloom:` state draws the tier's
+    // look, or the run's, at that anisotropy, edge smoothing, sample count,
+    // or with soft particles or point lights per pixel on or off.
     let tier_looks: Vec<Option<render::Look>> = states
         .iter()
         .map(|s| {
@@ -721,6 +750,60 @@ fn price_states(
             if let Some(aa) = s.1.aa {
                 look = Some(render::Look {
                     aa,
+                    ..look.unwrap_or(base_look)
+                });
+            }
+            if let Some(msaa) = s.1.msaa {
+                look = Some(render::Look {
+                    msaa,
+                    ..look.unwrap_or(base_look)
+                });
+            }
+            if let Some(soft_particles) = s.1.soft_particles {
+                look = Some(render::Look {
+                    soft_particles,
+                    ..look.unwrap_or(base_look)
+                });
+            }
+            if let Some(pixel_lights) = s.1.pixel_lights {
+                look = Some(render::Look {
+                    pixel_lights,
+                    ..look.unwrap_or(base_look)
+                });
+            }
+            if let Some(shadow_cascades) = s.1.shadow_cascades {
+                look = Some(render::Look {
+                    shadow_cascades,
+                    ..look.unwrap_or(base_look)
+                });
+            }
+            if let Some(shadow_pcf) = s.1.shadow_pcf {
+                look = Some(render::Look {
+                    shadow_pcf,
+                    ..look.unwrap_or(base_look)
+                });
+            }
+            if let Some(water) = s.1.water {
+                look = Some(render::Look {
+                    water,
+                    ..look.unwrap_or(base_look)
+                });
+            }
+            if let Some(hdr) = s.1.hdr {
+                look = Some(render::Look {
+                    hdr,
+                    ..look.unwrap_or(base_look)
+                });
+            }
+            if let Some(bloom) = s.1.bloom {
+                look = Some(render::Look {
+                    bloom,
+                    ..look.unwrap_or(base_look)
+                });
+            }
+            if let Some(ao) = s.1.ao {
+                look = Some(render::Look {
+                    ao,
                     ..look.unwrap_or(base_look)
                 });
             }
@@ -740,6 +823,7 @@ fn price_states(
             if let Some(look) = &tier_looks[s] {
                 gpu.apply_look(r, look);
                 frame.fx.tier_lod_bias = look.particle_lod_bias;
+                frame.vis.set_far_bodies(look.far_bodies);
                 if v.bench_scale.is_none() && ab.tier.is_some() {
                     ab = ab.or_scale(look.world_cap);
                 }
@@ -767,6 +851,7 @@ fn price_states(
             if tier_looks[s].is_some() {
                 gpu.apply_look(r, &base_look);
                 frame.fx.tier_lod_bias = base_bias;
+                frame.vis.set_far_bodies(base_look.far_bodies);
             }
         }
         rounds.push(round);
@@ -811,6 +896,7 @@ fn price_stereo(
         frame.build_view(r, gpu, walk, &center, v.cam_set, v.size, Some(&eyes))?;
     report["stereo"] = json!({
         "eye_size": [width, height],
+        "msaa": r.stereo_scene_samples(), "anisotropy": r.scene_anisotropy(),
         "world_size": r.world_resolution(v.size),
         "world_scale": r.world_scale(),
         "camera_position": center.position.to_array(),
@@ -938,12 +1024,11 @@ fn step_world(
 ) {
     measured_tick(walk, pads);
     gpu.step_stations(&walk.sim);
-    frame.fx.ingest_posed(walk, Some(&frame.vis));
+    frame.fx.ingest_posed(walk, Some(&mut frame.vis));
     drop(frame.fx.take_sounds());
     frame.vis.update(walk, core::TICK_DT);
-    let mut points = frame
-        .vis
-        .tick_fire_points(walk, |i| frame.fx.needs_repair_origin(i));
+    let wanted = frame.fx.repair_origin_units(walk.sim.units.len());
+    let mut points = frame.vis.tick_fire_points(walk, |i| wanted[i]);
     frame.deka_vis.fire_points(&walk.sim, &mut points);
     frame.fx.set_repair_origins(&points);
     frame.bolts.set_fire_points(points);
@@ -954,9 +1039,10 @@ fn step_world(
         .any(|u| u.alive && u.soldier.stance.jetting())
         || !frame.fx.jets().is_empty()
     {
-        frame.vis.jet_frames_where(walk, |i, u| {
-            u.soldier.stance.jetting() || frame.fx.has_jet_for(i)
-        })
+        let riding = frame.fx.jet_units(walk.sim.units.len());
+        frame
+            .vis
+            .jet_frames_where(walk, |i, u| u.soldier.stance.jetting() || riding[i])
     } else {
         Vec::new()
     };
@@ -1105,6 +1191,7 @@ fn pipelined(
                     let look = table.stepped(tier, base_look, q.tier_down);
                     gpu.apply_look(r, &look);
                     frame.fx.tier_lod_bias = look.particle_lod_bias;
+                    frame.vis.set_far_bodies(look.far_bodies);
                     tier_changes.push(((t0 - start).as_secs_f64(), q.tier_down));
                 }
             }

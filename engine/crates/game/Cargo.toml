@@ -5,6 +5,7 @@ edition.workspace = true
 license.workspace = true
 
 [dev-dependencies]
+render = { path = "../render", features = ["test-support"] }
 openbf_vr = { path = "../openbf_vr" }
 core = { path = "../core", features = ["route-fixtures"] }
 # roster tests read GLBs with gltf::import; the game itself does not.
@@ -64,9 +65,12 @@ zbus = "5.18"
 x11rb = "0.13"
 
 [features]
-default = ["vr"]
+default = ["vr", "dev-tools"]
 # Bundled OpenBF VR OpenXR extension (Windows and Linux).
 vr = ["dep:openbf_vr"]
+# Developer CLI tools (soak, bench, census, capture, trace, desync reports).
+# Release builds leave this out with --no-default-features [--features vr].
+dev-tools = []
 # Count every heap allocation, for `--bench` runs that report it (`game::alloc_count`).
 alloc-count = []
 # Dev-only `OPENBF_DEV_POST_OPS` (`walk/dev_posts.rs`): kills and rebuilds

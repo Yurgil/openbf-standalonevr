@@ -128,10 +128,7 @@ pub(super) fn sample_state() -> (GcState, BTreeMap<String, Vec3>, BTreeMap<Strin
             site_values: BTreeMap::new(),
         },
         bodies,
-        lanes: vec![
-            ("bes".into(), "nab".into()),
-            ("nab".into(), "tat".into()),
-        ],
+        lanes: vec![("bes".into(), "nab".into()), ("nab".into(), "tat".into())],
         economy: Economy {
             start_credits: 100,
             fleet_cost_step: 100,
@@ -283,30 +280,19 @@ fn project_world_to_screen_center_offset_and_behind_camera() {
 }
 
 #[test]
-fn pick_body_at_selects_nearest_within_radius_and_rejects_outside() {
+fn projects_bodies_and_lanes() {
     let (state, positions, _) = sample_state();
     let cam = camera_looking_at(Vec3::new(0.0, 0.0, 120.0), Vec3::ZERO, PS2_GAL_FOV_Y_RAD);
     let vp = [1280.0, 720.0];
     let projected = project_bodies_with_positions(&cam, &state, &positions, vp);
     assert_eq!(projected.len(), 3);
 
-    let nab = projected.iter().find(|b| b.body_id == "nab").unwrap();
-    let hit = pick_nearest_body(
-        &projected,
-        [nab.screen_pos[0] + 6.0, nab.screen_pos[1] - 4.0],
-        DEFAULT_BODY_HIT_RADIUS_PX,
-    );
-    assert_eq!(hit.as_deref(), Some("nab"));
-
-    let miss = pick_nearest_body(&projected, [10.0, 10.0], DEFAULT_BODY_HIT_RADIUS_PX);
-    assert_eq!(miss, None);
-
     let lanes = project_lanes_with_positions(&cam, &state, &positions, vp);
     assert_eq!(lanes.len(), 2);
 }
 
 #[test]
-fn pick_site_at_selects_beacon_and_maps_owner_and_dormant_visuals() {
+fn beacons_map_owner_and_dormant_visuals() {
     let (state, positions, orbitals) = sample_state();
     let cam = camera_looking_at(
         Vec3::new(40.0, 0.0, 60.0),
@@ -314,15 +300,8 @@ fn pick_site_at_selects_beacon_and_maps_owner_and_dormant_visuals() {
         PS2_GAL_FOV_Y_RAD,
     );
     let vp = [1280.0, 720.0];
-    let beacons = project_beacons_with_positions(
-        &cam,
-        &state,
-        "tat",
-        &positions,
-        &orbitals,
-        72.0,
-        vp,
-    );
+    let beacons =
+        project_beacons_with_positions(&cam, &state, "tat", &positions, &orbitals, 72.0, vp);
     assert_eq!(beacons.len(), 3);
 
     let tat2 = beacons.iter().find(|b| b.site_id == "bf2.tat2").unwrap();
@@ -332,78 +311,6 @@ fn pick_site_at_selects_beacon_and_maps_owner_and_dormant_visuals() {
     assert_eq!(tat3.visual, BeaconVisual::Side(1));
     assert_eq!(tan1.visual, BeaconVisual::Dormant);
     assert!(tan1.is_orbital);
-
-    let picked = pick_nearest_site(
-        &beacons,
-        [tat3.screen_pos[0] + 3.0, tat3.screen_pos[1]],
-        DEFAULT_SITE_HIT_RADIUS_PX,
-    );
-    assert_eq!(picked.as_deref(), Some("bf2.tat3"));
-    assert_eq!(
-        pick_nearest_site(&beacons, [0.0, 0.0], DEFAULT_SITE_HIT_RADIUS_PX),
-        None
-    );
-}
-
-#[test]
-fn stick_nav_press_and_release_hysteresis() {
-    let mut nav = StickNav::new();
-    let cur = [640.0, 360.0];
-    let neighbours = [("east", [800.0, 360.0]), ("west", [480.0, 360.0])];
-
-    assert_eq!(nav.step([0.63, 0.0], cur, &neighbours), None);
-    assert!(nav.is_armed());
-
-    assert_eq!(
-        nav.step([0.64, 0.0], cur, &neighbours).as_deref(),
-        Some("east")
-    );
-    assert!(!nav.is_armed());
-
-    assert_eq!(nav.step([0.90, 0.0], cur, &neighbours), None);
-    assert_eq!(nav.step([0.11, 0.0], cur, &neighbours), None);
-    assert!(!nav.is_armed());
-
-    assert_eq!(nav.step([0.10, 0.0], cur, &neighbours), None);
-    assert!(nav.is_armed());
-
-    assert_eq!(
-        nav.step([-0.80, 0.0], cur, &neighbours).as_deref(),
-        Some("west")
-    );
-    assert!(!nav.is_armed());
-}
-
-#[test]
-fn stick_nav_picks_best_matching_lane_neighbour_by_screen_direction() {
-    let mut nav = StickNav::new();
-    let cur = [640.0, 360.0];
-    let neighbours = [
-        ("north", [640.0, 200.0]),
-        ("east", [820.0, 360.0]),
-        ("south", [640.0, 520.0]),
-        ("west", [460.0, 360.0]),
-    ];
-
-    assert_eq!(
-        nav.step([0.0, 0.9], cur, &neighbours).as_deref(),
-        Some("north")
-    );
-    nav.reset();
-
-    assert_eq!(
-        nav.step([0.85, -0.25], cur, &neighbours).as_deref(),
-        Some("east")
-    );
-    nav.reset();
-    assert_eq!(
-        nav.step([0.20, -0.90], cur, &neighbours).as_deref(),
-        Some("south")
-    );
-    nav.reset();
-
-    let east_only = [("east", [820.0, 360.0])];
-    assert_eq!(nav.step([-1.0, 0.0], cur, &east_only), None);
 }
 
 #[test]
@@ -420,172 +327,6 @@ fn camera_lerp_and_fallback_body_camera_frame_target() {
     let projected = project_world_to_screen(&fallback, pos, [1280.0, 720.0]).unwrap();
     assert!((projected[0] - 640.0).abs() < 1.0);
     assert!((projected[1] - 360.0).abs() < 1.0);
-}
-
-#[test]
-fn pad_only_navigation_sequence_move_select_fleet_move_and_open_body() {
-    let (mut state, positions, _) = sample_state();
-    let cam = camera_looking_at(Vec3::new(0.0, 0.0, 120.0), Vec3::ZERO, PS2_GAL_FOV_Y_RAD);
-    let vp = [1280.0, 720.0];
-    let mut nav = GalaxyNavState::new("bes");
-
-    let proj = project_bodies_with_positions(&cam, &state, &positions, vp);
-    let ev = nav.step(
-        GalaxyNavInput {
-            stick: [0.95, 0.0],
-            ..Default::default()
-        },
-        &state,
-        &proj,
-    );
-    assert_eq!(ev, Some(GalaxyNavEvent::CursorMoved("nab".into())));
-
-    assert_eq!(nav.step(GalaxyNavInput::default(), &state, &proj), None);
-
-    let ev = nav.step(
-        GalaxyNavInput {
-            confirm: true,
-            ..Default::default()
-        },
-        &state,
-        &proj,
-    );
-    assert_eq!(ev, Some(GalaxyNavEvent::FleetSelected("nab".into())));
-
-    let ev = nav.step(
-        GalaxyNavInput {
-            stick: [0.95, 0.0],
-            ..Default::default()
-        },
-        &state,
-        &proj,
-    );
-    assert_eq!(ev, Some(GalaxyNavEvent::CursorMoved("tat".into())));
-
-    let ev = nav.step(
-        GalaxyNavInput {
-            confirm: true,
-            ..Default::default()
-        },
-        &state,
-        &proj,
-    );
-    assert_eq!(
-        ev,
-        Some(GalaxyNavEvent::MoveFleet {
-            from: "nab".into(),
-            to: "tat".into(),
-        })
-    );
-    state.set_fleet("nab", 0, false);
-    state.set_fleet("tat", 0, true);
-
-    let proj = project_bodies_with_positions(&cam, &state, &positions, vp);
-    assert_eq!(
-        nav.step(
-            GalaxyNavInput {
-                confirm: true,
-                ..Default::default()
-            },
-            &state,
-            &proj,
-        ),
-        Some(GalaxyNavEvent::FleetSelected("tat".into()))
-    );
-    let ev = nav.step(
-        GalaxyNavInput {
-            confirm: true,
-            ..Default::default()
-        },
-        &state,
-        &proj,
-    );
-    assert_eq!(ev, Some(GalaxyNavEvent::OpenedBody("tat".into())));
-    assert_eq!(nav.camera_mode, GalaxyCameraMode::Body("tat".into()));
-
-    let ev = nav.step(
-        GalaxyNavInput {
-            back: true,
-            ..Default::default()
-        },
-        &state,
-        &proj,
-    );
-    assert_eq!(ev, Some(GalaxyNavEvent::ClosedBody));
-    assert_eq!(nav.camera_mode, GalaxyCameraMode::Overview);
-}
-
-#[test]
-fn keyboard_only_navigation_sequence_move_select_fleet_move_and_open_body() {
-    let (mut state, positions, _) = sample_state();
-    let cam = camera_looking_at(Vec3::new(0.0, 0.0, 120.0), Vec3::ZERO, PS2_GAL_FOV_Y_RAD);
-    let vp = [1280.0, 720.0];
-    let mut nav = GalaxyNavState::new("tat");
-
-    let proj = project_bodies_with_positions(&cam, &state, &positions, vp);
-    let ev = nav.step(
-        GalaxyNavInput {
-            cycle_fleet_next: true,
-            ..Default::default()
-        },
-        &state,
-        &proj,
-    );
-    assert_eq!(ev, Some(GalaxyNavEvent::FleetSelected("nab".into())));
-    assert_eq!(nav.cursor_body, "nab");
-
-    let ev = nav.step(
-        GalaxyNavInput {
-            stick: [-1.0, 0.0],
-            ..Default::default()
-        },
-        &state,
-        &proj,
-    );
-    assert_eq!(ev, Some(GalaxyNavEvent::CursorMoved("bes".into())));
-
-    let ev = nav.step(
-        GalaxyNavInput {
-            confirm: true,
-            ..Default::default()
-        },
-        &state,
-        &proj,
-    );
-    assert_eq!(
-        ev,
-        Some(GalaxyNavEvent::MoveFleet {
-            from: "nab".into(),
-            to: "bes".into(),
-        })
-    );
-    state.set_fleet("nab", 0, false);
-    state.set_fleet("bes", 0, true);
-
-    let proj = project_bodies_with_positions(&cam, &state, &positions, vp);
-    assert_eq!(
-        nav.step(
-            GalaxyNavInput {
-                confirm: true,
-                ..Default::default()
-            },
-            &state,
-            &proj,
-        ),
-        Some(GalaxyNavEvent::FleetSelected("bes".into()))
-    );
-    assert_eq!(
-        nav.step(
-            GalaxyNavInput {
-                confirm: true,
-                ..Default::default()
-            },
-            &state,
-            &proj,
-        ),
-        Some(GalaxyNavEvent::OpenedBody("bes".into()))
-    );
-    assert_eq!(nav.camera_mode, GalaxyCameraMode::Body("bes".into()));
 }
 
 #[test]
@@ -619,9 +360,18 @@ fn galaxy_view_renders_overview_and_body_zoom() {
 fn the_body_camera_frames_the_globe_in_the_free_area() {
     let centre = Vec3::new(-145.0, 6.0, -51.0);
     let radius = 7.5;
-    for viewport in [[1440.0, 1080.0], [1920.0, 1080.0], [2560.0, 1080.0], [1280.0, 720.0]] {
+    for viewport in [
+        [1440.0, 1080.0],
+        [1920.0, 1080.0],
+        [2560.0, 1080.0],
+        [1280.0, 720.0],
+    ] {
         let area = ui::shell_ps2::galactic::body_globe_area(viewport);
-        for dir in [Vec3::new(0.3, -0.4, -1.0), Vec3::new(-1.0, 0.1, 0.2), Vec3::NEG_Z] {
+        for dir in [
+            Vec3::new(0.3, -0.4, -1.0),
+            Vec3::new(-1.0, 0.1, 0.2),
+            Vec3::NEG_Z,
+        ] {
             let cam = frame_globe(dir, centre, radius, PS2_GAL_FOV_Y_RAD, viewport, area, 0.86);
             // Every point of the sphere lands inside the area, and the disc
             // spans most of it, centred.
@@ -631,7 +381,12 @@ fn the_body_camera_frames_the_globe_in_the_free_area() {
                     let (a, e) = (TAU * i as f32 / 48.0, PI * j as f32 / 24.0);
                     let n = Vec3::new(e.sin() * a.cos(), e.cos(), e.sin() * a.sin());
                     let p = project_world_to_screen(&cam, centre + n * radius, viewport).unwrap();
-                    b = [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])];
+                    b = [
+                        b[0].min(p[0]),
+                        b[1].min(p[1]),
+                        b[2].max(p[0]),
+                        b[3].max(p[1]),
+                    ];
                 }
             }
             let tag = format!("{viewport:?} {dir:?}: {b:?} in {area:?}");
@@ -639,8 +394,12 @@ fn the_body_camera_frames_the_globe_in_the_free_area() {
             assert!(b[2] <= area[2] && b[3] <= area[3], "{tag}");
             let mid = [(b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5];
             let want = [(area[0] + area[2]) * 0.5, (area[1] + area[3]) * 0.5];
-            assert!((mid[0] - want[0]).abs() < 4.0 && (mid[1] - want[1]).abs() < 4.0, "{tag}");
-            let fit = ((b[2] - b[0]) / (area[2] - area[0])).max((b[3] - b[1]) / (area[3] - area[1]));
+            assert!(
+                (mid[0] - want[0]).abs() < 4.0 && (mid[1] - want[1]).abs() < 4.0,
+                "{tag}"
+            );
+            let fit =
+                ((b[2] - b[0]) / (area[2] - area[0])).max((b[3] - b[1]) / (area[3] - area[1]));
             assert!(fit > 0.8, "{tag}: the globe fills its area");
         }
     }
@@ -787,7 +546,11 @@ fn a_space_site_does_not_count_toward_the_site_list() {
     space.role = SiteRole::Space;
     with_space.sites.insert("bf2.spa1".into(), space);
     assert_eq!(with_space.sites.len(), 2);
-    assert_eq!(listed_sites(&with_space), 1, "one ground + one space is single-site");
+    assert_eq!(
+        listed_sites(&with_space),
+        1,
+        "one ground + one space is single-site"
+    );
     // Tatooine: two ground sites and an orbital one, all listed.
     assert_eq!(listed_sites(&state.galaxy.bodies["tat"]), 3);
 }
@@ -898,7 +661,7 @@ fn the_cards_land_where_the_ps2_draws_them() {
 #[test]
 fn a_cards_pointer_box_is_the_box_it_draws_in() {
     use super::showcase::{
-        bonus_arc, card_model, card_pick_row, card_rect, shell_projection, CARD_HALF_FALLBACK,
+        bonus_arc, card_model, card_pick_row, card_rect, card_space, CARD_HALF_FALLBACK,
         SHELL_FOV_Y,
     };
     let half = CARD_HALF_FALLBACK;
@@ -911,8 +674,8 @@ fn a_cards_pointer_box_is_the_box_it_draws_in() {
         ..Camera::default()
     };
     // Drawn as push_showcase draws it: the shell pass's projection under the
-    // scene camera.
-    let cam_world = camera.view().inverse() * shell_projection(camera.fov_y, SHELL_FOV_Y);
+    // scene camera, pulled toward the eye.
+    let cam_world = card_space(&camera);
     for viewport in [[1280.0, 720.0], [1024.0, 768.0], [2560.0, 1080.0]] {
         for place in bonus_arc(9, 4).into_iter().chain(card_pick_row(3, 1)) {
             // The plate's corners as drawn (on XZ in the mesh), projected
@@ -935,6 +698,45 @@ fn a_cards_pointer_box_is_the_box_it_draws_in() {
                     (hit[k] - drawn[k]).abs() < 0.5,
                     "{viewport:?} {place:?}: {hit:?} vs {drawn:?}"
                 );
+            }
+        }
+    }
+}
+
+/// The Card Pick card draws in front of the Zoom 2 globe, as the PS2's
+/// frame 13 shows it over the planet. The card was 29 units out, behind
+/// the near side of a framed globe (seen on the Death Star). Every
+/// card's farthest corner must be nearer the eye than the globe's nearest
+/// point, for small and large globes, at 4:3, 16:10, 16:9 and 21:9.
+#[test]
+fn the_card_pick_cards_draw_in_front_of_the_globe() {
+    use super::showcase::{bonus_arc, card_model, card_pick_row, card_space, CARD_HALF_FALLBACK};
+    let half = CARD_HALF_FALLBACK;
+    let centre = Vec3::new(-145.0, 6.0, -51.0);
+    for viewport in [
+        [1440.0, 1080.0],
+        [1920.0, 1200.0],
+        [1920.0, 1080.0],
+        [2408.0, 1519.0],
+        [2560.0, 1080.0],
+    ] {
+        let area = ui::shell_ps2::galactic::body_globe_area_for(viewport, false);
+        for radius in [2.0, 7.5, 20.0, 60.0] {
+            for dir in [Vec3::new(0.3, -0.4, -1.0), Vec3::NEG_Z] {
+                let cam = frame_globe(dir, centre, radius, PS2_GAL_FOV_Y_RAD, viewport, area, 0.86);
+                let globe_near = cam.position.distance(centre) - radius;
+                let space = card_space(&cam);
+                for place in card_pick_row(3, 1).into_iter().chain(bonus_arc(9, 4)) {
+                    let model = space * card_model(&place);
+                    for (x, z) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                        let w = model.transform_point3(Vec3::new(x * half[0], 0.0, z * half[1]));
+                        let d = cam.position.distance(w);
+                        assert!(
+                            d < globe_near && d > cam.near,
+                            "{viewport:?} r {radius}: card at {d}, globe from {globe_near}"
+                        );
+                    }
+                }
             }
         }
     }
@@ -1031,7 +833,10 @@ fn zoom2_scene_draws_only_the_selected_globe() {
     let tat = view.planets.get("tat").expect("tat globe").draws.len();
     let nab = view.planets.get("nab").expect("nab globe").draws.len();
     // Tatooine's space site flies the Tantive IV model.
-    let tantive = view.orbital_props.get("tantive").map_or(0, |g| g.draws.len());
+    let tantive = view
+        .orbital_props
+        .get("tantive")
+        .map_or(0, |g| g.draws.len());
     assert!(tat > 0 && nab > 0);
 
     view.set_camera_mode(GalaxyCameraMode::Body("tat".into()));

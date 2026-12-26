@@ -1,6 +1,7 @@
 # Quest standalone and the shared engine
 
-Quest and PCVR share the in-tree `engine/crates/openbf_vr` backend.
+Quest and PCVR share the `openbf_vr` backend from `sprucey149/openbf`
+at `ad46c44689f127c710104ce8eb5aae9c97f950d3` (OpenBF 0.4.0).
 Both paths use its OpenXR headset selection, Vulkan instance, physical device,
 queue, session, sRGB swapchain and wgpu image import. They also share pose
 transforms, head clipping, heading, panel hit testing and trigger arming.
@@ -14,24 +15,65 @@ it releases its action spaces. Only the fallback session and swapchain are
 created and destroyed in C.
 
 Quest uses a single side-by-side atlas, its own curved HUD and the existing
-Touch controls. The desktop mirror, per-eye swapchains, controller profiles
-and gesture mapping stay in the optional Windows/Linux extension. Quest
-links the backend directly, including with `--no-default-features`.
+Touch controls. The default Quest 3 target is 1680 × 1760 per eye at scale 1,
+subject to the OpenXR view and atlas limits. Low Power Resolution scales the
+stereo world to 75% on each axis and keeps the HUD at full resolution.
+Physics runs at 30 Hz. The desktop mirror, per-eye swapchains, controller
+profiles and gesture mapping stay in the optional Windows/Linux extension.
+Quest links the backend directly, including with `--no-default-features`.
 
-In stereo the selected graphics tier sets a fixed world scale for both eyes.
-Automatic resolution adjustment applies in flat view.
-The integration uses the shared single-sample scene passes. The old Android
-fork's MSAA path and renderer-specific A/B experiments (including rigid
-occlusion replay) are not active. Fixed stereo still supports the shared
-renderer settings and timestamp-enabled adapters. Compare image quality and
-frame timing on the headset before replacing a known-good Quest build.
+Quest uses single-sample scene passes (MSAA off) and requests 16× anisotropic
+filtering for linear scene samplers where supported. Nearest-neighbour
+samplers stay unfiltered. Stereo skips desktop FXAA and can draw directly
+into the bloom input. Check the `Quest raster stereo` log for the actual
+world size, sample count and anisotropy on the device.
 
-The shared engine uses LAN protocol v14, including the Galactic Conquest
-lobby envelope. Older v11 and v13 Quest binaries cannot join it. The Android
-manifest lacks `android.permission.INTERNET` for network sockets. LAN on
-Quest remains untested. Peers need the same revision and content. Tracked infantry and spatial shot/combat input are
+The engine now uses LAN protocol v15. The previous public Quest beta used v14.
+The Android manifest lacks the INTERNET permission needed for LAN sockets.
+LAN remains unverified on Quest. Peers need the same revision and content. Tracked infantry and spatial shot/combat input are
 offline-only. Touch actions that map to ordinary pad buttons, such as hero
 accept/decline and zoom, use the normal LAN input clock.
+
+## Weapon handling on Quest 3
+
+Open **Options → VR Options** from the main menu or while paused. On Quest,
+this category sits alongside **Audio Options**, **Graphics Options** and
+**Controls**. The profile remembers each switch independently.
+
+| Switch | Default | Effect |
+|---|---|---|
+| Stereo View | Off | Turns on separate eye views and head tracking in battle. Menus stay flat. |
+| Immersive Weapons | On | Adds weight, recoil and spread for solo first-person infantry in stereo. Switch it off for direct tracking. |
+
+For tracked weapons, enable **Stereo View** and select **Graphics Options →
+Viewpoint → 1st Person**. With stereo enabled, **Low Power Resolution**
+appears in **VR Options**. During a battle, the same page also opens
+**VR HUD Layout**. Resetting graphics leaves VR settings alone.
+
+Aim with the right Touch controller. For a long gun, bring the left hand to
+the front of the visible gun, then squeeze and hold the left grip. The two
+hands steer the gun together. Release the grip to aim one-handed again.
+If a grab misses, release and squeeze again at the fore-end.
+
+Pistols follow the wrist quickly. Unsupported rifles take longer to swing,
+climb more under fire and spread successive rounds farther apart. Bracing
+a rifle restores its original first-shot spread. Heavy guns kick harder,
+and rocket launchers retain a strong kick even when braced. Recoil starts
+after a round leaves the muzzle and affects the following shots. The muzzle
+climbs toward the top of the gun. Turn the gun on its side and the kick
+follows it sideways. The grip moves back and toward the same side. The
+view continues to follow the head independently.
+
+To feel firing pulses, turn on **Options → Controls → Gamepad → Rumble on Fire**.
+The gamepad rumble level also applies to Touch.
+
+For a headset check, try a pistol, a sustained
+rifle burst with each grip and a launcher at the same target. Repeat with
+the rifle rolled 90° left and right. Check that the sight and the next
+shot follow the visible barrel, that the head stays independent and that
+switching guns, losing tracking and recentering clear the kick.
+Check both switches again after relaunching. Flat play, third person, LAN,
+vehicles, hand-thrown grenades and sabers keep their existing handling.
 
 ## Build a test APK
 
@@ -63,9 +105,8 @@ adb install -r android/app/build/outputs/apk/release/app-release.apk
 The APK uses the Gradle debug signing key for local tests. For an in-place
 upgrade of the beta, set `OPENBF_BETA_KEYSTORE` to the absolute path of its
 original Android debug keystore before building. The package is
-`org.openbf.quest`, version 0.4.14 (19). A new build records its own Git revision.
-The earlier `openbf-vr-0.4.14.19-beta.apk` came from `6a3b84dd6e4a` before
-integration with this fork. Its checksum applies only to that APK.
+`org.openbf.quest`, version 0.4.15 (20). Keep the signing key outside Git.
+The previous public beta was 0.4.14 (19).
 
 Check the shared paths headlessly with the following commands. On macOS
 the PCVR modules compile for unit tests only.
@@ -75,6 +116,18 @@ cargo build --manifest-path engine/Cargo.toml --locked -p game --bin game
 cargo test --manifest-path engine/Cargo.toml --locked -p openbf_vr
 cargo test --manifest-path engine/Cargo.toml --locked -p game --bin game --no-default-features -- quest_presentation touch
 cargo test --manifest-path engine/Cargo.toml --locked -p net --lib
+```
+
+For the Quest gun tests, run these from the repository root. The last two
+commands use a local bake of both games. The grip check uses a headless GPU.
+
+```sh
+cargo test --manifest-path engine/Cargo.toml --locked -p core --lib tracked_infantry
+cargo test --manifest-path engine/Cargo.toml --locked -p game --bin game --no-default-features -- quest_weapon:: quest_settings_persist
+cargo test --manifest-path engine/Cargo.toml --locked -p ui --lib -- quest_ vr_options
+export OPENBF_ASSETS_DIR=/absolute/path/to/assets_baked
+cargo test --manifest-path engine/Cargo.toml --locked -p game --bin game --no-default-features -- baked_infantry_guns --ignored
+bash scripts/gpu_tests.sh --game-lib --include-ignored --locked baked_rifles_and_launchers
 ```
 
 ## Quest 3 smoke test

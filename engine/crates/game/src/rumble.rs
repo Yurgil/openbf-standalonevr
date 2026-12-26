@@ -9,9 +9,16 @@ use input::RumbleMotor;
 #[derive(Default)]
 pub struct TickFeedback {
     next_fire: u64,
+    impact_until: u64,
 }
 
 impl TickFeedback {
+    /// OpenXR replaces an actuator's current pulse on each new request.
+    /// Keep hit feedback intact even when a tracked gun fires every tick.
+    pub fn impact_active(&self, tick: u64) -> bool {
+        tick < self.impact_until
+    }
+
     pub fn pulse(
         &mut self,
         sim: &Sim,
@@ -23,6 +30,7 @@ impl TickFeedback {
         if let Some(impact) = for_tick(sim, player, prior_mount) {
             let ms = impact[0].duration_ms.max(impact[1].duration_ms);
             self.next_fire = sim.tick + (u64::from(ms) * u64::from(core::TICK_HZ)).div_ceil(1000);
+            self.impact_until = self.next_fire;
             return Some(Feedback {
                 pulse: impact,
                 hands: TouchHands::Both,
@@ -146,6 +154,13 @@ pub struct Feedback {
 }
 
 impl Feedback {
+    pub fn touch_shot(hands: TouchHands, magnitude: f32, duration_ms: u32) -> Self {
+        Self {
+            hands,
+            pulse: [motor(magnitude, duration_ms), motor(0.0, 0)],
+        }
+    }
+
     /// Touch has one actuator per hand. Use the strongest active motor
     /// and the longest active duration from the existing gamepad pulse.
     pub fn touch_vibration(&self, strength: f32) -> Option<(f32, i64)> {
@@ -339,9 +354,14 @@ mod tests {
         let impact = feedback.pulse(&sim, player, None, true, hands).unwrap();
         assert!(impact.pulse[0].duration_ms > 55);
         assert_eq!(impact.hands, TouchHands::Both);
-        sim.tick += 5;
+        let duration = impact.pulse[0].duration_ms.max(impact.pulse[1].duration_ms);
+        let end = sim.tick + (u64::from(duration) * u64::from(core::TICK_HZ)).div_ceil(1000);
+        assert!(feedback.impact_active(sim.tick));
+        sim.tick += 1;
         sim.events = vec![shot];
         assert!(feedback.pulse(&sim, player, None, true, hands).is_none());
+        assert!(feedback.impact_active(end - 1));
+        assert!(!feedback.impact_active(end));
     }
 
     #[test]

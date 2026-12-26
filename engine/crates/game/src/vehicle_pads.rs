@@ -28,6 +28,7 @@
 //! it starts open to both teams (every BF1 turret instance authors Team 0;
 //! how the PS2 gates a building's seat by team is untraced).
 
+mod cross_era;
 mod flight;
 use core::fmath::FloatExt;
 pub use flight::flight_paths;
@@ -36,7 +37,7 @@ use crate::classdb::{fnv1a_lowercase, ClassDb};
 use crate::vehicle_class;
 pub use crate::vehicle_class::FlyerExhaust;
 use core::vehicle::gun::{Aimer, GunSetup, GunWeapon, MAX_SEAT_WEAPONS};
-use core::vehicle::{BlastSetup, SeatSetup, VehicleKind, VehicleSpec};
+use core::vehicle::{BlastSetup, SeatKind, SeatSetup, VehicleKind, VehicleSpec};
 use core::vehicle_pad::{PadClass, PadDef, DECAY_TIME, SPAWN_TIME};
 use core::weapon::ExplosionClass;
 use glam::Vec3;
@@ -665,7 +666,17 @@ pub fn install_for_mission(
     space: Option<(&crate::mission::SpaceAssaultDef, u32)>,
     loads: &[crate::mission::SideClassLoad],
 ) -> anyhow::Result<PadBuild> {
-    install_for_battle(sim, m, map_dir, classes_dir, factions, space, loads, None)
+    install_for_battle(
+        sim,
+        m,
+        map_dir,
+        classes_dir,
+        factions,
+        space,
+        loads,
+        None,
+        None,
+    )
 }
 
 /// The two sides' class files (and the map's extra mission sides) into `db`,
@@ -714,7 +725,9 @@ pub fn post_class_db(
 /// [`install_for_mission`] for a battle whose mission names its attackers
 /// (`MissionDef::attacking_team`, 1-based): with no `cp1` (Hunt) the
 /// fambaas ([`crate::fambaa`]) are the defenders'. Call it after the posts'
-/// starting owners are in `sim`: the fambaas take `cp1`'s.
+/// starting owners are in `sim`: the fambaas take `cp1`'s. `own` is the
+/// mission's own armies: a battle of others gets their vehicles
+/// ([`cross_era`]).
 #[allow(clippy::too_many_arguments)]
 pub fn install_for_battle(
     sim: &mut core::sim::Sim,
@@ -725,6 +738,7 @@ pub fn install_for_battle(
     space: Option<(&crate::mission::SpaceAssaultDef, u32)>,
     loads: &[crate::mission::SideClassLoad],
     attacking_team: Option<u8>,
+    own: Option<&[String; 2]>,
 ) -> anyhow::Result<PadBuild> {
     let mut db = ClassDb::default();
     db.load_map(map_dir)?;
@@ -735,6 +749,8 @@ pub fn install_for_battle(
         .map(|n| n.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
     load_side_classes(&mut db, &game, &map, classes_dir, factions)?;
+    let keyed = own.map(|own| cross_era::pads_for(m, &db, factions, own));
+    let m = keyed.as_deref().unwrap_or(m);
     let f: Vec<&str> = factions.iter().map(String::as_str).collect();
     let names: Vec<String> = sim.cps.iter().map(|c| c.def.name.clone()).collect();
     let mut b = build_for_loads(
@@ -747,6 +763,26 @@ pub fn install_for_battle(
     // Issue #174: the fambaas' classes join the table and their pads give
     // way before any pad is added; they stand at the end of the install.
     let fambaas = fambaa_classes(&mut b, m, &db, &game, &map);
+    // OURS: the four BF2 command flyers carry turrets but no passenger
+    // slots. Append a single unarmed place in space only. Keep the pilot
+    // and every gun at its authored index, including on rebuilt pads.
+    let in_space = game == "bf2" && (space.is_some() || sim.space_round());
+    b.seats = b
+        .classes
+        .iter()
+        .map(|c| {
+            let mut ring = vehicle_class::seats(&db, c);
+            if in_space
+                && db.engine_base(c) == Some("commandflyer")
+                && !ring
+                    .iter()
+                    .any(|s| matches!(s.kind, SeatKind::Passenger(_)))
+            {
+                ring.push(vehicle_class::SeatSpec::new(SeatKind::Passenger(0)));
+            }
+            ring
+        })
+        .collect();
     // Each flyer class's LandedHeight (card VREST), before any pad spawns.
     let sides = side_vehicle_files(map_dir, &game);
     let floors = vis_floors_from(&sides);
@@ -769,6 +805,12 @@ pub fn install_for_battle(
         .flatten()
     {
         c.landed_height = landed[c.spec.class as usize];
+        if in_space && c.spec.kind == VehicleKind::Flyer {
+            c.spec.seats = b.seats[c.spec.class as usize]
+                .iter()
+                .map(|s| s.kind)
+                .collect();
+        }
         c.vis_box = vis_boxes
             .get(&b.classes[c.spec.class as usize].to_ascii_lowercase())
             .map(|(lo, hi)| (Vec3::from(*lo), Vec3::from(*hi)));
@@ -882,12 +924,6 @@ pub fn install_for_battle(
     // Bots fly (`core::ai::flyer_drive`). OPENBF_FLYER_BOTS=0 keeps them on the ground,
     // for a run measuring a map's ground war alone.
     sim.flyer_bots = std::env::var_os("OPENBF_FLYER_BOTS").is_none_or(|v| v != "0");
-    // What the use input and the exit read (card VSEAT).
-    b.seats = b
-        .classes
-        .iter()
-        .map(|c| vehicle_class::seats(&db, c))
-        .collect();
     // A fambaa has no seat: its self-piloted TURRET1 is the dome's and
     // the generator's weapon (FAMB-3), never a rider's.
     for (_, spec) in &fambaas {
@@ -1424,7 +1460,7 @@ pub fn hardpoints(
 
 fn hardpoints_from(
     m: &Manifest,
-    sides: &[(std::path::PathBuf, manifest::VehicleManifest)],
+    sides: &[SideVehicles],
 ) -> HashMap<String, Vec<ManifestHardpoint>> {
     let mut out: HashMap<String, Vec<ManifestHardpoint>> = HashMap::new();
     let mut add = |k: &manifest::ManifestClass| {
@@ -1448,9 +1484,7 @@ pub fn spheres(map_dir: &std::path::Path, game: &str) -> HashMap<String, [f32; 4
     spheres_from(&side_vehicle_files(map_dir, game))
 }
 
-fn spheres_from(
-    sides: &[(std::path::PathBuf, manifest::VehicleManifest)],
-) -> HashMap<String, [f32; 4]> {
+fn spheres_from(sides: &[SideVehicles]) -> HashMap<String, [f32; 4]> {
     let mut out = HashMap::new();
     for v in sides.iter().flat_map(|(_, vm)| &vm.vehicles) {
         if let Some(s) = v.sphere {
@@ -1467,9 +1501,7 @@ pub fn vis_floors(map_dir: &std::path::Path, game: &str) -> HashMap<String, f32>
     vis_floors_from(&side_vehicle_files(map_dir, game))
 }
 
-fn vis_floors_from(
-    sides: &[(std::path::PathBuf, manifest::VehicleManifest)],
-) -> HashMap<String, f32> {
+fn vis_floors_from(sides: &[SideVehicles]) -> HashMap<String, f32> {
     let mut out = HashMap::new();
     for v in sides.iter().flat_map(|(_, vm)| &vm.vehicles) {
         if let Some(y) = v.vis_min_y {
@@ -1488,9 +1520,7 @@ pub fn walker_bakes(
     walker_bakes_from(&side_vehicle_files(map_dir, game))
 }
 
-fn walker_bakes_from(
-    sides: &[(std::path::PathBuf, manifest::VehicleManifest)],
-) -> HashMap<String, manifest::ManifestWalker> {
+fn walker_bakes_from(sides: &[SideVehicles]) -> HashMap<String, manifest::ManifestWalker> {
     let mut out = HashMap::new();
     for v in sides.iter().flat_map(|(_, vm)| &vm.vehicles) {
         if let Some(w) = &v.walker {
@@ -1507,7 +1537,7 @@ fn walker_bakes_from(
 fn class_collision<'a>(
     m: &'a Manifest,
     map_dir: &'a std::path::Path,
-    sides: &'a [(std::path::PathBuf, manifest::VehicleManifest)],
+    sides: &'a [SideVehicles],
     class: &str,
 ) -> Option<(
     &'a std::path::Path,
@@ -1557,7 +1587,7 @@ pub fn hover_hull(
 fn hover_hull_from(
     m: &Manifest,
     map_dir: &std::path::Path,
-    sides: &[(std::path::PathBuf, manifest::VehicleManifest)],
+    sides: &[SideVehicles],
     class: &str,
     h: &vehicle_class::HoverClass,
 ) -> Vec<core::vehicle::hover::HullBody> {
@@ -1594,7 +1624,7 @@ pub fn hull_parts(
 fn hull_parts_from(
     m: &Manifest,
     map_dir: &std::path::Path,
-    sides: &[(std::path::PathBuf, manifest::VehicleManifest)],
+    sides: &[SideVehicles],
     classes: &[String],
     turret: impl Fn(&str) -> bool,
     db: Option<&ClassDb>,
@@ -1654,12 +1684,21 @@ fn solid_ordnance_aim_point(parts: &[core::collision::HullPart], centre: Vec3) -
     }
 }
 
+/// A side's vehicles: the directory of its `vehicles.ron` and the manifest.
+pub type SideVehicles = (
+    std::path::PathBuf,
+    std::sync::Arc<manifest::VehicleManifest>,
+);
+
 /// Each `side_<game>/vehicles/*/vehicles.ron` beside the map's bake, in path
 /// order: its directory and its manifest.
 pub fn side_vehicle_files(
     map_dir: &std::path::Path,
     game: &str,
-) -> Vec<(std::path::PathBuf, manifest::VehicleManifest)> {
+) -> Vec<(
+    std::path::PathBuf,
+    std::sync::Arc<manifest::VehicleManifest>,
+)> {
     let root = map_dir
         .parent()
         .map(|p| p.join(format!("side_{game}")).join("vehicles"));
@@ -1676,7 +1715,7 @@ pub fn side_vehicle_files(
         let Ok(text) = pak::read_to_string(&f) else {
             continue;
         };
-        if let Ok(vm) = ron::from_str::<manifest::VehicleManifest>(&text) {
+        if let Ok(vm) = crate::classdb::parsed::vehicles(&f, text) {
             let dir = f
                 .parent()
                 .map(std::path::Path::to_path_buf)

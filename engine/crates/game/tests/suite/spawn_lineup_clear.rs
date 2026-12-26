@@ -99,9 +99,18 @@ fn republic_preview_is_stable_at_the_space_felucia_camera() {
         };
         let near = render(&centered);
         let far = render(&camera);
-        assert!(near.as_chunks::<4>().0.iter().filter(|p| p[..3] != [0; 3]).count() > 1000);
+        assert!(
+            near.as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|p| p[..3] != [0; 3])
+                .count()
+                > 1000
+        );
         let changed = near
-            .as_chunks::<4>().0.iter()
+            .as_chunks::<4>()
+            .0
+            .iter()
             .zip(far.as_chunks::<4>().0)
             .filter(|(a, b)| a[..3].iter().zip(&b[..3]).any(|(a, b)| a.abs_diff(*b) > 8))
             .count();
@@ -120,79 +129,6 @@ fn page(team: usize, class: usize, n: usize) -> SpawnPage {
         class,
         classes: (0..n as u8).collect(),
         refused: 0,
-    }
-}
-
-#[test]
-#[ignore = "requires a GPU adapter and the baked maps; writes PNGs and compares nothing"]
-fn capture_the_class_screen() {
-    let out = std::path::PathBuf::from(std::env::var_os("SPAWN_CAPTURE_OUT").expect("the out dir"));
-    let root = game::assets::baked_root();
-    for (map, team) in [
-        ("bf1_bes1", 0),
-        ("bf1_bes1", 1),
-        ("bf2_kam1", 1),
-        ("bf2_nab2", 0),
-    ] {
-        let (walk, scene, mission) = fixture(&root, map);
-        for (w, h) in [(640, 480), (1280, 720), (1574, 805), (1680, 720)] {
-            let mut r = Renderer::new_headless(w, h).unwrap();
-            let gpu = game::viewer::upload_scene(&mut r, &scene).unwrap();
-            let vis = game::soldier_vis::SoldierVisuals::for_walk(&mut r, &root, &scene, &walk);
-            let mut dekas = game::viewer::DroidekaVisuals::load(&mut r, &scene, &root, &walk);
-            let mut hud = game::hud_feed::HudView::for_renderer(&root, &r).unwrap();
-            let cam = mission.camera_shots().first().unwrap().camera();
-            let n = walk.sim.classes[team].len();
-            let refused = (0..n.min(32))
-                .filter(|&c| walk.sim.class_refusal(0, team as u8, c).is_some())
-                .fold(0u32, |m, c| m | 1 << c);
-            let p = SpawnPage::Class {
-                title: walk.teams[team].classes[0].name.clone(),
-                lines: vec!["Unit Count: 6".into(), String::new(), "Equipment:".into()],
-                back: "Back".into(),
-                accept: "Select Character".into(),
-                team: team as u8,
-                class: 0,
-                classes: (0..n as u8).collect(),
-                refused,
-            };
-            let (body, models) = Preview::default().draws_live(
-                &mut r,
-                &vis,
-                Some(&p),
-                &cam,
-                0.0,
-                |r, t, c, model, dt| {
-                    let d = walk
-                        .sim
-                        .classes
-                        .get(usize::from(t))?
-                        .get(usize::from(c))?
-                        .droideka
-                        .as_deref()?;
-                    Some(dekas.preview_draws(r, t, c, d, model, dt))
-                },
-            );
-            let mut draws = gpu.draws.clone();
-            draws.extend(models);
-            let model = ui::hud::HudModel {
-                dead: true,
-                spawn: Some(p),
-                ..Default::default()
-            };
-            hud.update(&model, 0.0, [w, h]);
-            r.render_frame(
-                &cam,
-                &draws,
-                &body,
-                gpu.clear,
-                Some(&mut |d, q, e, v, s| hud.paint(d, q, e, v, s)),
-            )
-            .unwrap();
-            let (rgba, cw, ch) = r.capture_rgba().unwrap();
-            let file = out.join(format!("{map}_t{team}_{w}x{h}.png"));
-            std::fs::write(file, render::encode_png(&rgba, cw, ch).unwrap()).unwrap();
-        }
     }
 }
 
@@ -295,4 +231,121 @@ fn the_real_line_up_stays_clear_of_the_panel() {
         }
     }
     println!("nearest the panel: {worst:.3} of its left edge");
+}
+
+/// The maintainer's playtest: on the Death Star's third camera shot the eye stands an
+/// arm's length from a wall, and the class screen showed one foot of the
+/// line-up. The PS2 draws its UI models over the level: every shot of the map
+/// must show the soldiers it shows on black. Kashyyyk is the control.
+/// `SPAWN_CAPTURE_OUT=<dir>` also writes each frame with the class page.
+#[test]
+#[ignore = "requires a GPU adapter and the baked BF2 maps"]
+fn the_line_up_stands_in_front_of_every_camera_shot() {
+    let root = game::assets::baked_root();
+    let out = std::env::var_os("SPAWN_CAPTURE_OUT").map(std::path::PathBuf::from);
+    let size = [1920u32, 1080];
+    let mut failures = Vec::new();
+    // `SPAWN_SHOT_MAPS=a,b`: other maps.
+    let maps = std::env::var("SPAWN_SHOT_MAPS").unwrap_or("bf2_dea1,bf2_kas2".into());
+    for map in maps.split(',') {
+        let (walk, scene, mission) = fixture(&root, map);
+        let mut r = Renderer::new_headless(size[0], size[1]).unwrap();
+        r.cull = true;
+        let gpu = game::viewer::upload_scene(&mut r, &scene).unwrap();
+        let vis = game::soldier_vis::SoldierVisuals::for_walk(&mut r, &root, &scene, &walk);
+        let mut tree = out
+            .as_ref()
+            .map(|_| game::hud_feed::HudView::for_renderer(&root, &r).expect("the BF2 HUD bake"));
+        let n = walk.sim.classes[0].len();
+        let page = SpawnPage::Class {
+            title: "Clone Trooper".into(),
+            lines: vec!["Unit Count: 7".into()],
+            back: "Back".into(),
+            accept: "Select Character".into(),
+            team: 0,
+            class: 0,
+            classes: (0..n as u8).collect(),
+            refused: 0,
+        };
+        // Every tier: High and Ultra read the depth again for ambient occlusion.
+        let shots = mission.camera_shots();
+        for (tier, (s, shot)) in game::graphics_tier::GraphicsTier::ALL
+            .into_iter()
+            .flat_map(|t| shots.iter().enumerate().map(move |s| (t, s)))
+        {
+            let table = game::graphics_tier::table();
+            r.set_look(&table.look(tier, game::graphics_tier::Overrides::of(tier), 0));
+            let map = format!("{map} {}", tier.name());
+            let cam = shot.camera();
+            let (body, weapons) = Preview::default().draws_live(
+                &mut r,
+                &vis,
+                Some(&page),
+                &cam,
+                0.0,
+                |_, _, _, _, _| None,
+            );
+            let frame = |r: &mut Renderer, world: bool, soldiers: bool| {
+                let mut draws = if world { gpu.draws.clone() } else { Vec::new() };
+                let clear = if world {
+                    gpu.clear
+                } else {
+                    [0.0, 0.0, 0.0, 1.0]
+                };
+                let skinned = if soldiers { body.clone() } else { Vec::new() };
+                if soldiers {
+                    draws.extend(weapons.iter().cloned());
+                }
+                r.render_frame(&cam, &draws, &skinned, clear, None).unwrap();
+                r.capture_rgba().unwrap().0
+            };
+            // The sky is drawn without the level: his pixels are the ones he
+            // changes there.
+            let sky = frame(&mut r, false, false);
+            let alone = frame(&mut r, false, true);
+            let level = frame(&mut r, true, false);
+            let both = frame(&mut r, true, true);
+            let moved = |a: &[u8], b: &[u8], i: usize, by: u8| {
+                (0..3).any(|k| a[i * 4 + k].abs_diff(b[i * 4 + k]) > by)
+            };
+            let lit: Vec<usize> = (0..alone.len() / 4)
+                .filter(|&i| moved(&sky, &alone, i, 40))
+                .collect();
+            let shown = lit.iter().filter(|&&i| moved(&level, &both, i, 8)).count();
+            let share = shown as f32 / lit.len().max(1) as f32;
+            println!(
+                "{map} shot {s}: {shown} of {} soldier pixels shown ({share:.3})",
+                lit.len()
+            );
+            if lit.len() < 20_000 || share < 0.75 {
+                failures.push(format!("{map} shot {s}: {shown} of {} shown", lit.len()));
+            }
+            if let (Some(dir), Some(tree)) = (&out, tree.as_mut()) {
+                let model = ui::hud::HudModel {
+                    dead: true,
+                    spawn: Some(page.clone()),
+                    team_names: ["rep".into(), "cis".into()],
+                    ..Default::default()
+                };
+                tree.update(&model, 0.0, size);
+                let mut draws = gpu.draws.clone();
+                draws.extend(weapons.iter().cloned());
+                r.render_frame(
+                    &cam,
+                    &draws,
+                    &body,
+                    gpu.clear,
+                    Some(&mut |dev, q, enc, view, size| tree.paint(dev, q, enc, view, size)),
+                )
+                .unwrap();
+                let (px, w, h) = r.capture_rgba().unwrap();
+                std::fs::create_dir_all(dir).unwrap();
+                image::RgbaImage::from_raw(w, h, px)
+                    .unwrap()
+                    .save(dir.join(format!("{}_shot{s}_class.png", map.replace(' ', "_"))))
+                    .unwrap();
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

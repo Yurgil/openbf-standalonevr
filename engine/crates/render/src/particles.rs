@@ -40,9 +40,10 @@
 //! merge into one draw.
 
 use crate::bolt::{gs_unit, BoltDraw, BoltFrame, BoltRun};
+use crate::frustum::Frustum;
 use crate::grass::GrassVertex;
 use crate::{Camera, Renderer, TextureHandle};
-use glam::Vec3;
+use glam::{Mat4, Vec3, Vec4};
 
 mod trail;
 
@@ -419,19 +420,84 @@ fn sort_far_first<T: Copy>(items: &mut Vec<(f32, T)>) {
 #[cfg(test)]
 pub(crate) fn build(bolts: &[BoltDraw], particles: &[ParticleDraw], camera: &Camera) -> BoltFrame {
     let mut out = BoltFrame::default();
-    build_into(&mut out, bolts, &[particles], camera);
+    build_into(&mut out, bolts, &[particles], camera, None);
     out
+}
+
+/// The bolt pipelines draw these world-space triangles with the identity
+/// instance, including in bloom gather. A centre or sorting key need not
+/// even be on the ribbon. Reject only when *all* expanded vertices lie
+/// outside the same clip half-space. No near/far division or shared eye.
+fn outside_view(vertices: &[GrassVertex], vp: &Mat4) -> bool {
+    let mut common = 0b1111;
+    for v in vertices {
+        let point = Vec3::from_array(v.position).extend(1.0);
+        let clip = *vp * point;
+        // Bound roundoff in the CPU and GPU dot products, even where
+        // translation cancels a large world coordinate. Keep edge cases.
+        let terms = vp.x_axis.abs() * point.x.abs()
+            + vp.y_axis.abs() * point.y.abs()
+            + vp.z_axis.abs() * point.z.abs()
+            + vp.w_axis.abs();
+        let guard = 16.0 * f32::EPSILON * terms.max_element().max(1.0);
+        let limit = Vec4::splat(clip.w + guard);
+        let sides = Vec4::new(clip.x, -clip.x, clip.y, -clip.y);
+        common &= sides.cmpgt(limit).bitmask();
+        if common == 0 {
+            return false;
+        }
+    }
+    !vertices.is_empty()
+}
+
+/// How far (m) past the view's side a particle has to be to be left out:
+/// far over the rounding of its corners at any map's size.
+const OFF_VIEW_MARGIN: f32 = 0.1;
+
+/// Is all of a screen-facing sprite past one side of `view`? Asked before its
+/// corners are worked out: they lie within half a diagonal of its middle.
+fn sprite_off_view(view: &Frustum, shape: &ParticleShape) -> bool {
+    match shape {
+        ParticleShape::Cloud { pos, half, .. } | ParticleShape::Sprite { pos, half, .. } => {
+            let reach = half.abs() * 1.42 + OFF_VIEW_MARGIN;
+            view.past_a_side(std::iter::once(*pos), reach)
+        }
+        _ => false,
+    }
+}
+
+/// Take back the vertices from `first` on if none of them can touch the view.
+fn drop_off_view(vertices: &mut Vec<GrassVertex>, first: u32, view: Option<&Frustum>) {
+    let first = first as usize;
+    let corners = vertices[first..].iter().map(|v| Vec3::from(v.position));
+    if view.is_some_and(|f| f.past_a_side(corners, OFF_VIEW_MARGIN)) {
+        vertices.truncate(first);
+    }
+}
+
+pub(crate) enum ParticleCull<'a> {
+    Flat(&'a Frustum),
+    Stereo(&'a Mat4),
 }
 
 /// [`build`] appended to `out` (its vertex, run and blur lists reused from frame to frame): the
 /// particles are the slices of `particles` one after another. The new runs never join a run
-/// already in `out`, as joining a separate build would not.
+/// already in `out`, as joining a separate build would not. What lies wholly past a side of
+/// `view` is left out: in a large battle that is most of the particles, each often a draw call
+/// of its own. Stereo heat sprites use the same per-eye clip test before they
+/// can trigger a downsample and a second draw of the character silhouettes.
 pub(crate) fn build_into(
     out: &mut BoltFrame,
     bolts: &[BoltDraw],
     particles: &[&[ParticleDraw]],
     camera: &Camera,
+    culling: Option<ParticleCull<'_>>,
 ) {
+    let (view, clip) = match culling {
+        Some(ParticleCull::Flat(view)) => (Some(view), None),
+        Some(ParticleCull::Stereo(matrix)) => (None, Some(matrix)),
+        None => (None, None),
+    };
     let eye = camera.position;
     // Sized up front: a chain over several slices gives no exact length to collect by.
     let mut items: Vec<(f32, Item)> =
@@ -450,9 +516,14 @@ pub(crate) fn build_into(
     // Stable: equal keys keep their order (spawn order within an effect).
     sort_far_first(&mut items);
     let runs_start = out.runs.len();
-    let push = |out: &mut BoltFrame, first, tex, additive, solid, cutout, premultiplied| {
+    let soft_on = out.soft;
+    let push = |out: &mut BoltFrame, first, tex, additive, solid, cutout, premultiplied, soft| {
         let end = out.vertices.len() as u32;
         if first == end {
+            return;
+        }
+        if clip.is_some_and(|vp| outside_view(&out.vertices[first as usize..], vp)) {
+            out.vertices.truncate(first as usize);
             return;
         }
         let joinable = out.runs.len() > runs_start;
@@ -463,6 +534,7 @@ pub(crate) fn build_into(
                     && r.solid == solid
                     && r.cutout == cutout
                     && r.premultiplied == premultiplied
+                    && r.soft == soft
                     && r.vertices.end == first =>
             {
                 r.vertices.end = end;
@@ -474,6 +546,7 @@ pub(crate) fn build_into(
                 solid,
                 cutout,
                 premultiplied,
+                soft,
             }),
         }
     };
@@ -483,14 +556,23 @@ pub(crate) fn build_into(
                 for (verts, tex, glow) in crate::bolt::bolt_vertices(b, camera) {
                     let first = out.vertices.len() as u32;
                     out.vertices.extend(verts);
-                    push(out, first, tex, glow, false, false, false);
+                    drop_off_view(&mut out.vertices, first, view);
+                    push(out, first, tex, glow, false, false, false, false);
                 }
             }
             Item::Particle(p) => {
                 if matches!(p.shape, ParticleShape::Blur { .. }) {
                     if let Some(texture) = p.texture {
+                        // The mask multiplies this alpha and never writes depth.
+                        if clip.is_some() && p.color[3] == 0 {
+                            continue;
+                        }
                         let first = out.vertices.len() as u32;
                         append_particle_vertices(&mut out.vertices, p, camera);
+                        if clip.is_some_and(|vp| outside_view(&out.vertices[first as usize..], vp)) {
+                            out.vertices.truncate(first as usize);
+                            continue;
+                        }
                         out.blur_runs
                             .push((texture, first..out.vertices.len() as u32));
                     }
@@ -507,8 +589,12 @@ pub(crate) fn build_into(
                             | ParticleShape::UntexturedShaded { .. }
                     )
                 {
+                    if view.is_some_and(|f| sprite_off_view(f, &p.shape)) {
+                        continue;
+                    }
                     let first = out.vertices.len() as u32;
                     append_particle_vertices(&mut out.vertices, p, camera);
+                    drop_off_view(&mut out.vertices, first, view);
                     push(
                         out,
                         first,
@@ -521,11 +607,24 @@ pub(crate) fn build_into(
                                 ParticleShape::CutoutQuad { .. } | ParticleShape::CutoutMesh { .. }
                             ),
                         matches!(p.shape, ParticleShape::AtmosphereQuad { .. }),
+                        soft_on && soft_shape(&p.shape),
                     );
                 }
             }
         }
     }
+}
+
+/// Whether a shape softens near the scene at High (`soft_particles.rs`):
+/// camera-facing sprites only. Ribbons, meshes, beams and world-aligned
+/// quads, which may lie on a surface, keep their hard draw.
+fn soft_shape(shape: &ParticleShape) -> bool {
+    matches!(
+        shape,
+        ParticleShape::Sprite { .. }
+            | ParticleShape::Cloud { .. }
+            | ParticleShape::AtmosphereQuad { .. }
+    )
 }
 
 /// This frame's particles, set by [`Renderer::set_particles`].
@@ -580,6 +679,48 @@ mod tests {
         }
     }
 
+    #[test]
+    fn clip_effects_only_outside_one_shared_side_plane() {
+        let vertex = |x, y| vtx(Vec3::new(x, y, 0.5), [0.0; 2], [1.0; 4]);
+        let right = [vertex(1.1, 0.0), vertex(1.2, 0.0), vertex(1.2, 0.1)];
+        assert!(outside_view(&right, &Mat4::IDENTITY));
+        let other_eye = Mat4::from_translation(Vec3::new(-0.25, 0.0, 0.0));
+        assert!(!outside_view(&right, &other_eye));
+        let crossing = [vertex(-2.0, 0.0), vertex(2.0, 0.0), vertex(0.0, 2.0)];
+        assert!(!outside_view(&crossing, &Mat4::IDENTITY));
+        let edge = vertex(1.0 + f32::EPSILON, 0.0);
+        assert!(!outside_view(&[edge], &Mat4::IDENTITY));
+    }
+
+    #[test]
+    fn stereo_keeps_only_visible_runs_and_edge_crossing_blur_in_order() {
+        let sprite = |x: f32| {
+            let pos = Vec3::new(x, 0.0, 0.5);
+            draw(ParticleShape::Sprite {
+                pos, half: 0.25, angle: 0.0, uv: [0.0, 0.0, 1.0, 1.0],
+            }, Vec3::ZERO)
+        };
+        let blur = draw(ParticleShape::Blur {
+            pos: Vec3::new(1.1, 0.0, 0.5), half: 0.25, angle: 0.0,
+        }, Vec3::ZERO);
+        let camera = Camera::default();
+        let expected = build(&[], &[sprite(1.1), sprite(-0.2), blur.clone()], &camera);
+        let mut frame = BoltFrame::default();
+        let hidden = draw(ParticleShape::Blur {
+            pos: Vec3::new(4.0, 0.0, 0.5), half: 0.25, angle: 0.0,
+        }, Vec3::ZERO);
+        let mut transparent = blur.clone();
+        transparent.color[3] = 0;
+        let mixed = [sprite(1.1), hidden, sprite(2.0), sprite(-0.2), blur, transparent, sprite(-4.0)];
+        build_into(&mut frame, &[], &[&mixed], &camera, Some(ParticleCull::Stereo(&Mat4::IDENTITY)));
+        assert_eq!(frame.runs, expected.runs);
+        assert_eq!(frame.blur_runs, expected.blur_runs);
+        assert_eq!(
+            bytemuck::cast_slice::<_, u8>(&frame.vertices),
+            bytemuck::cast_slice::<_, u8>(&expected.vertices),
+        );
+    }
+
     /// Two `build_into` calls into one reused frame (the second's particles in two slices)
     /// give the lists the two separate builds, joined, gave: the same vertices, runs and
     /// blur runs, and no run joined across the boundary.
@@ -609,12 +750,12 @@ mod tests {
         joined.append(build(&[], &world, &camera));
         let mut reused = BoltFrame::default();
         // A previous view's lists are cleared first, as `render_scene` does.
-        build_into(&mut reused, &[], &[&world], &camera);
+        build_into(&mut reused, &[], &[&world], &camera, None);
         reused.vertices.clear();
         reused.runs.clear();
         reused.blur_runs.clear();
-        build_into(&mut reused, &[], &[&sky], &camera);
-        build_into(&mut reused, &[], &[&world[..1], &world[1..]], &camera);
+        build_into(&mut reused, &[], &[&sky], &camera, None);
+        build_into(&mut reused, &[], &[&world[..1], &world[1..]], &camera, None);
         assert_eq!(
             bytemuck::cast_slice::<_, u8>(&reused.vertices),
             bytemuck::cast_slice::<_, u8>(&joined.vertices)
@@ -814,6 +955,78 @@ mod tests {
             build(&[], &[d], &Camera::default()).vertices.is_empty(),
             "missing authored sheets still skip textured effects"
         );
+    }
+
+    /// With a view, the build leaves out only triangles wholly off the
+    /// screen: the others come in the same order with the same vertices, and
+    /// what stood between two runs of one sheet no longer splits them.
+    #[test]
+    fn a_view_leaves_out_only_what_no_pixel_shows() {
+        let camera = Camera::default();
+        let vp = camera.view_proj(1.0);
+        let view = Frustum::from_view_proj(&vp);
+        let mut list = Vec::new();
+        for i in 0..400 {
+            let turn = i as f32 * 0.37;
+            let at = camera.position
+                + Vec3::new(turn.sin(), (i % 7) as f32 * 0.2 - 0.6, turn.cos())
+                    * (2.0 + (i % 13) as f32);
+            let shape = match i % 3 {
+                0 => ParticleShape::Sprite {
+                    pos: at,
+                    half: 0.1 + (i % 5) as f32,
+                    angle: turn,
+                    uv: [0.0, 0.0, 1.0, 1.0],
+                },
+                1 => ParticleShape::Quad {
+                    pos: at,
+                    a: Vec3::X * (i % 4) as f32,
+                    b: Vec3::Y,
+                },
+                _ => ParticleShape::Ribbon {
+                    points: vec![(at, 0.2, 0.0), (-at, 0.2, 0.5), (at * 2.0, 0.2, 1.0)],
+                },
+            };
+            let mut d = draw(shape, at);
+            d.texture = Some(TextureHandle(i % 2));
+            list.push(d);
+        }
+        let mut all = BoltFrame::default();
+        build_into(&mut all, &[], &[&list], &camera, None);
+        let mut seen = BoltFrame::default();
+        build_into(&mut seen, &[], &[&list], &camera, Some(ParticleCull::Flat(&view)));
+        assert!(seen.vertices.len() < all.vertices.len() * 3 / 4);
+        assert!(seen.runs.len() < all.runs.len());
+        // Every triangle that may touch the screen is in both, in one order.
+        let shown = |f: &BoltFrame| -> Vec<[u32; 12]> {
+            f.vertices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .filter(|t| {
+                    let c = t.map(|v| vp * Vec3::from(v.position).extend(1.0));
+                    !(c.iter().all(|c| c.x < -c.w)
+                        || c.iter().all(|c| c.x > c.w)
+                        || c.iter().all(|c| c.y < -c.w)
+                        || c.iter().all(|c| c.y > c.w))
+                })
+                .map(|t| {
+                    let mut out = [0; 12];
+                    for (o, v) in out.as_chunks_mut::<4>().0.iter_mut().zip(t) {
+                        let [x, y, z] = v.position.map(f32::to_bits);
+                        *o = [
+                            x,
+                            y,
+                            z,
+                            v.uv[0].to_bits() ^ v.uv[1].to_bits().rotate_left(7),
+                        ];
+                    }
+                    out
+                })
+                .collect()
+        };
+        assert!(!shown(&all).is_empty());
+        assert_eq!(shown(&all), shown(&seen));
     }
 
     #[test]

@@ -171,7 +171,32 @@ pub struct HudFrame {
     /// the sheet's window box and its alpha.
     pub ambush: Vec<(crate::hud_ambush::Edge, [f32; 4], f32)>,
     layout_widgets: u16,
+    /// The bottom button prompts as drawn: the press each asks for and its
+    /// window box, padded for a pointer ([`prompt_at`]).
+    pub prompts: Vec<(PromptPress, [f32; 4])>,
     meshes: u32,
+}
+
+/// The press a drawn button prompt stands for, for a mouse click on it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptPress {
+    Accept,
+    Back,
+    /// The third button: Square / X, the keyboard's Space.
+    Misc,
+    /// Galactic Conquest's Help.
+    Help,
+}
+
+/// The prompt under the window point `point`. The padded boxes of two stacked
+/// prompts can overlap: the one whose middle is nearer wins.
+pub fn prompt_at(prompts: &[(PromptPress, [f32; 4])], [x, y]: [f32; 2]) -> Option<PromptPress> {
+    let off = |b: &[f32; 4]| ((b[1] + b[3]) * 0.5 - y).abs();
+    prompts
+        .iter()
+        .filter(|(_, b)| x >= b[0] && x <= b[2] && y >= b[1] && y <= b[3])
+        .min_by(|(_, a), (_, b)| off(a).total_cmp(&off(b)))
+        .map(|(press, _)| *press)
 }
 
 impl HudFrame {
@@ -1857,7 +1882,7 @@ pub fn draw(hud: &Hud, art: &HudArt, size: [f32; 2]) -> HudFrame {
 /// [`draw`] for the screen `f`: a split cell's ([`Frame::cell`]) or the
 /// single window's ([`Frame::window`], the same as [`draw`]).
 pub fn draw_in(hud: &Hud, art: &HudArt, f: &Frame) -> HudFrame {
-    draw_tree(hud, art, f, None, Viewport::Standard, None)
+    draw_tree(hud, art, f, None, Viewport::Standard, None, None)
 }
 
 /// [`draw`] with the [`RETICLE_GROUP`] laid out apart, for a view that places
@@ -1871,6 +1896,7 @@ pub fn draw_detached(hud: &Hud, art: &HudArt, size: [f32; 2]) -> (HudFrame, HudF
         &Frame::window(size),
         reticle,
         Viewport::Standard,
+        None,
         None,
     );
     let tree = hud.shell.is_none()
@@ -1955,6 +1981,35 @@ pub fn draw_viewport(hud: &Hud, art: &HudArt, size: [f32; 2], viewport: Viewport
     draw_viewport_layout(hud, art, size, viewport, None)
 }
 
+pub fn draw_campaign_popup(
+    hud: &Hud,
+    art: &HudArt,
+    size: [f32; 2],
+    popup: &crate::hud::HudPopup,
+) -> HudFrame {
+    use crate::hud::HudPopup;
+
+    let group = match popup {
+        HudPopup::Hint(_) => crate::hud_popup::HINT_POPUP_GROUP,
+        HudPopup::Objective(_) => "player1ObjectivePopupText.Group",
+        HudPopup::Selection(_) => "player1SelectionPopupGroup",
+    };
+    let mut ctx = Ctx {
+        hud,
+        art,
+        out: HudFrame::default(),
+        clip: None,
+    };
+    if let Some(root) = hud.find(group) {
+        let screen = Frame::window(size).tree(hud.elems[root].pos.x / FRAME_W, hud.v_anchor(root));
+        if matches!(popup, HudPopup::Hint(_)) && hud.alpha(root) > 0.0 {
+            ctx.spawn_veil(size);
+        }
+        ctx.element(root, &Mat4::IDENTITY, &screen);
+    }
+    ctx.out
+}
+
 pub fn draw_viewport_layout(
     hud: &Hud,
     art: &HudArt,
@@ -1962,7 +2017,29 @@ pub fn draw_viewport_layout(
     viewport: Viewport,
     layout: Option<&crate::hud_layout::Layout>,
 ) -> HudFrame {
-    draw_tree(hud, art, &Frame::window(size), None, viewport, layout)
+    draw_tree(hud, art, &Frame::window(size), None, viewport, layout, None)
+}
+
+/// The visor covers only part of each eye. Return visible damage separately
+/// so it can cover the full eye even when the HUD uses the standard panel.
+pub fn draw_stereo_visor(
+    hud: &Hud,
+    art: &HudArt,
+    size: [f32; 2],
+    viewport: Viewport,
+    layout: Option<&crate::hud_layout::Layout>,
+) -> (HudFrame, f32) {
+    let mut flash = 0.0;
+    let frame = draw_tree(
+        hud,
+        art,
+        &Frame::window(size),
+        None,
+        viewport,
+        layout,
+        Some(&mut flash),
+    );
+    (frame, flash)
 }
 
 fn draw_tree(
@@ -1972,10 +2049,14 @@ fn draw_tree(
     skip: Option<usize>,
     viewport: Viewport,
     layout: Option<&crate::hud_layout::Layout>,
+    eye_flash: Option<&mut f32>,
 ) -> HudFrame {
     let size = f.size;
     let first_person_stereo = matches!(viewport, Viewport::FirstPersonStereo { .. });
     let peripheral = first_person_stereo || matches!(viewport, Viewport::Peripheral { .. });
+    // A standard stereo visor has the same layout as a flat HUD, but
+    // its world markers and lock groups are painted once per eye.
+    let separate_markers = peripheral || eye_flash.is_some();
     let layout = layout.filter(|_| peripheral);
     let reticle_tile = match viewport {
         Viewport::ReticleTile(tile) => Some(tile),
@@ -2053,8 +2134,12 @@ fn draw_tree(
         }
         None => true,
     };
-    if tree && battle_map.is_none() && !first_person_stereo {
-        ctx.damage_flash(size, hud.damage_flash);
+    if tree && battle_map.is_none() {
+        if let Some(flash) = eye_flash {
+            *flash = hud.damage_flash;
+        } else if !first_person_stereo {
+            ctx.damage_flash(size, hud.damage_flash);
+        }
     }
     // The sniper scope (`crate::hud_scope`): under the tree, so the target
     // readout and the reticle stay over it.
@@ -2100,7 +2185,7 @@ fn draw_tree(
             }
             continue;
         }
-        if peripheral
+        if separate_markers
             && LOCK_GROUPS
                 .iter()
                 .any(|group| e.name.eq_ignore_ascii_case(group))
@@ -2178,7 +2263,7 @@ fn draw_tree(
     if battle_map.is_some() {
         return ctx.out;
     }
-    if tree && !peripheral {
+    if tree && !separate_markers {
         ctx.hint_markers(f, &hud.hint_markers);
         ctx.flag_timers(f, &hud.flag_timers);
         ctx.lock_marker(f, hud.lock_marker);
@@ -2233,778 +2318,32 @@ impl Ctx<'_> {
 }
 
 #[cfg(test)]
-mod tests {
-    #[test]
-    fn ctf_countdown_draws_at_each_eye_position_but_not_on_the_shared_visor() {
-        let layout = HudLayout {
-            name: "empty".into(),
-            nodes: Vec::new(),
-        };
-        let mut hud = Hud::new(&layout, &layout);
-        let mut art = HudArt::default();
-        let role = crate::typography::Face::Tiny.role();
-        art.fonts.insert(
-            role.into(),
-            HudFont {
-                name: role.into(),
-                line_height: 12,
-                pages: vec!["countdown".into()],
-                glyphs: vec![manifest::hud::HudGlyph {
-                    code: u16::from(b'8'),
-                    page: 0,
-                    advance: 7,
-                    x0: 0,
-                    x1: 7,
-                    y0: 0,
-                    y1: 10,
-                    uv: [0.0, 1.0, 0.0, 1.0],
-                }],
-            },
-        );
-        let timer = crate::hud_tree::FlagTimer {
-            ndc: [0.0, 0.2],
-            seconds: 8,
-            alpha: 0.5,
-        };
-        hud.flag_timers.push(timer);
-        let size = [320.0, 320.0];
-        assert_eq!(draw(&hud, &art, size).verts.len(), 4);
-        let visor = draw_viewport(
-            &hud,
-            &art,
-            size,
-            Viewport::Peripheral { reticle_tile: None },
-        );
-        assert!(visor.verts.is_empty());
-        let [left, right] = [-0.25, 0.25].map(|x| {
-            let timer = crate::hud_tree::FlagTimer {
-                ndc: [x, 0.2],
-                ..timer
-            };
-            draw_eye_markers(&hud, &art, size, &[], None, &[timer], 0.0)
-        });
-        for eye in [&left, &right] {
-            assert_eq!(eye.verts.len(), 4);
-            assert_eq!(eye.batches[0].texture, "countdown");
-            assert!(eye.verts.iter().all(|v| v.color[3] == 0.5));
-        }
-        let dx = right.verts[0].pos[0] - left.verts[0].pos[0];
-        assert!((dx - 80.0).abs() < 1e-3);
-    }
-
-    #[test]
-    fn distance_padding_keeps_text_bounds_alignment_and_shadow_spacing() {
-        use manifest::hud::{HudDistanceFont, HudDistanceGlyph, HudGlyph, HudLayout};
-        let layout = HudLayout {
-            name: "empty".into(),
-            nodes: Vec::new(),
-        };
-        let hud = Hud::new(&layout, &layout);
-        let font = HudFont {
-            name: "fixture".into(),
-            line_height: 12,
-            pages: vec!["bitmap".into()],
-            glyphs: vec![HudGlyph {
-                code: 65,
-                page: 0,
-                advance: 7,
-                x0: 1,
-                x1: 6,
-                y0: 2,
-                y1: 10,
-                uv: [0.0, 1.0, 0.0, 1.0],
-            }],
-        };
-        let bitmap = HudArt::default();
-        let mut scalable = bitmap.clone();
-        scalable.distance_fonts.insert(
-            font.name.clone(),
-            HudDistanceFont {
-                pages: vec!["distance".into()],
-                glyphs: vec![HudDistanceGlyph {
-                    code: 65,
-                    page: 0,
-                    rect: [-3.0, -2.0, 10.0, 14.0],
-                    uv: [0.1, 0.2, 0.8, 0.9],
-                }],
-            },
-        );
-        for align in [HAlign::Left, HAlign::Center, HAlign::Right] {
-            for shadow in [false, true] {
-                let run = Run {
-                    text: "AAA",
-                    at: (50.0, 20.0),
-                    h_align: align,
-                    scale: [1.2, 1.1],
-                    color: [0.5, 0.6, 0.7, 0.8],
-                    additive: false,
-                    shadow,
-                    tracking: 0.0,
-                };
-                let draw = |art| {
-                    let mut ctx = Ctx {
-                        hud: &hud,
-                        art,
-                        out: HudFrame::default(),
-                        clip: None,
-                    };
-                    ctx.run(
-                        0,
-                        &Mat4::IDENTITY,
-                        &Screen {
-                            origin: [0.0, 0.0],
-                            scale: [4.0, 4.0],
-                        },
-                        &font,
-                        &run,
-                    );
-                    ctx.out
-                };
-                let a = draw(&bitmap);
-                let b = draw(&scalable);
-                assert_eq!(a.boxes, b.boxes);
-                assert_eq!(a.indices, b.indices);
-                assert!(b.batches.iter().all(|b| b.texture == "distance"));
-                assert_eq!(
-                    a.verts.iter().map(|v| v.color).collect::<Vec<_>>(),
-                    b.verts.iter().map(|v| v.color).collect::<Vec<_>>()
-                );
-                assert_eq!(
-                    a.verts[4].pos[0] - a.verts[0].pos[0],
-                    b.verts[4].pos[0] - b.verts[0].pos[0]
-                );
-            }
-        }
-    }
-
-    use super::*;
-    use crate::hud_tree::EventValue;
-    use manifest::hud::{HudArg, HudLayout, HudNode};
-
-    fn node(name: &str, args: &[HudArg], children: Vec<HudNode>) -> HudNode {
-        HudNode {
-            name: name.into(),
-            args: args.to_vec(),
-            children,
-        }
-    }
-
-    fn s(v: &str) -> HudArg {
-        HudArg::Str(v.into())
-    }
-
-    fn n(v: f32) -> HudArg {
-        HudArg::Num(v)
-    }
-
-    /// A group holding a half-full bar (z 2) over its Shadow-styled backing
-    /// (z 3), shown by one event.
-    fn bar_hud() -> Hud {
-        let rect = |w: f32| {
-            node(
-                "bitmaprect",
-                &[n(w), n(0.25), s("Left"), s("Top"), s("Viewport")],
-                vec![],
-            )
-        };
-        let layout = HudLayout {
-            name: "t".into(),
-            nodes: vec![node(
-                "Group",
-                &[s("bar")],
-                vec![
-                    node("propagatealpha", &[n(1.0)], vec![]),
-                    node(
-                        "Position",
-                        &[n(0.25), n(0.5), n(0.0), s("Viewport")],
-                        vec![],
-                    ),
-                    node("alpha", &[n(0.5)], vec![]),
-                    node("eventenable", &[s("go")], vec![]),
-                    node(
-                        "barbitmap",
-                        &[s("fill")],
-                        vec![
-                            node("Bitmap", &[s("sheet")], vec![]),
-                            rect(0.5),
-                            node("zorder", &[n(2.0)], vec![]),
-                            node("color", &[n(0.0), n(150.0), n(213.0)], vec![]),
-                            node("eventvalue", &[s("go")], vec![]),
-                            node("eventenable", &[s("go")], vec![]),
-                        ],
-                    ),
-                    node(
-                        "barbitmap",
-                        &[s("empty")],
-                        vec![
-                            node("Bitmap", &[s("sheet")], vec![]),
-                            node("bitmapstyle", &[s("Shadow")], vec![]),
-                            rect(0.5),
-                            node("zorder", &[n(3.0)], vec![]),
-                            node("eventenable", &[s("go")], vec![]),
-                        ],
-                    ),
-                ],
-            )],
-        };
-        let none = HudLayout {
-            name: "none".into(),
-            nodes: vec![],
-        };
-        let mut hud = Hud::new(&layout, &none);
-        hud.send("go", EventValue::Number(0.5), &|_| false);
-        hud.advance(0.0);
-        hud
-    }
-
-    /// Back to front by z, the bar clipped to its value with its u range,
-    /// the Shadow copy first at half alpha, the group's alpha carried down.
-    #[test]
-    fn a_bar_is_clipped_ordered_and_shadowed() {
-        let hud = bar_hud();
-        // 512 × 448 window pixels per frame = the frame itself, less the
-        // PS2's overfill.
-        let size = [512.0 * 448.0 / 448.0 * (448.0 / 448.0), 448.0];
-        let f = draw(&hud, &HudArt::default(), size);
-        // Three quads: the backing's shadow, the backing, the fill.
-        assert_eq!(f.verts.len(), 12);
-        assert_eq!(f.batches.len(), 1, "one sheet, one state: one batch");
-        let (shadow, backing, fill) = (&f.verts[0..4], &f.verts[4..8], &f.verts[8..12]);
-        assert_eq!(shadow[0].color, [0.0, 0.0, 0.0, 0.25]);
-        assert_eq!(backing[0].color, [1.0, 1.0, 1.0, 0.5]);
-        assert_eq!(fill[0].color, [0.0, 150.0 / 255.0, 213.0 / 255.0, 0.5]);
-        let sc = frame_scale(size);
-        // The shadow sits one frame pixel down and right of the backing.
-        assert!((shadow[0].pos[0] - backing[0].pos[0] - sc[0]).abs() < 1.0e-3);
-        assert!((shadow[0].pos[1] - backing[0].pos[1] - sc[1]).abs() < 1.0e-3);
-        // The fill is half the backing's width, from the same left edge,
-        // and shows the left half of its sheet.
-        let width = |q: &[HudVertex]| q[1].pos[0] - q[0].pos[0];
-        assert!((width(fill) * 2.0 - width(backing)).abs() < 1.0e-3);
-        assert_eq!(fill[0].pos[0], backing[0].pos[0]);
-        assert_eq!((fill[0].uv[0], fill[1].uv[0]), (0.0, 0.5));
-        // Its box is the fill's alone.
-        let i = hud.find("fill").unwrap();
-        let boxes: Vec<_> = f.boxes.iter().filter(|(e, _)| *e == i).collect();
-        assert_eq!(boxes.len(), 1);
-        // Hidden again, nothing is drawn.
-        let mut hidden = bar_hud();
-        hidden.elems[0].fader.state = 0;
-        assert!(draw(&hidden, &HudArt::default(), size).verts.is_empty());
-    }
-
-    #[test]
-    fn a_scrolling_mesh_part_moves_its_uvs_with_the_clock() {
-        let mut hud = bar_hud();
-        let mut art = HudArt::default();
-        let part = HudMeshPart {
-            texture: format!("band{SCROLL_SHEET}"),
-            positions: vec![[0.0; 3]; 3],
-            uvs: vec![[0.25, 0.5]; 3],
-            indices: vec![0, 1, 2],
-            scroll: [-0.5, -1.0],
-            ..Default::default()
-        };
-        art.meshes.insert("m".into(), HudMesh { parts: vec![part] });
-        let screen = Screen {
-            origin: [0.0; 2],
-            scale: [1.0; 2],
-        };
-        let uv = |hud: &Hud| {
-            let mut ctx = Ctx {
-                hud,
-                art: &art,
-                out: HudFrame::default(),
-                clip: None,
-            };
-            ctx.mesh(0, "m", &Mat4::IDENTITY, &screen, [1.0; 4], false);
-            ctx.out.verts[0].uv
-        };
-        assert_eq!(uv(&hud), [0.25, 0.5]);
-        hud.advance(0.5);
-        assert_eq!(uv(&hud), [0.0, 0.0]);
-    }
-
-    /// PR #61 review fix 6: the HUD clock wraps, and a disc-rate scroll
-    /// (k/255 repeats a second) moves across the wrap as on any frame.
-    #[test]
-    fn the_hud_clock_wraps_without_a_scroll_jump() {
-        let wrap = crate::hud_tree::CLOCK_WRAP;
-        let mut hud = bar_hud();
-        hud.clock = wrap - 0.01;
-        let dt = 0.02;
-        for rate in [-200.0 / 255.0, -1.0, 3.0 / 255.0] {
-            let mut h = bar_hud();
-            h.clock = hud.clock;
-            let before = (rate * h.clock).rem_euclid(1.0);
-            h.advance(dt);
-            assert!((0.0..wrap).contains(&h.clock), "{}", h.clock);
-            let moved = ((rate * h.clock).rem_euclid(1.0) - before).rem_euclid(1.0);
-            let want = (rate * dt).rem_euclid(1.0);
-            let d = (moved - want).abs();
-            assert!(d.min(1.0 - d) < 1e-3, "rate {rate}: {moved} vs {want}");
-        }
-    }
-
-    #[test]
-    fn anchors_keep_the_4_3_offset_from_their_edge() {
-        let wide = [1280.0, 720.0];
-        assert_eq!(anchor_shift(0.07, wide), 0.0);
-        assert_eq!(anchor_shift(0.5, wide), 160.0);
-        assert_eq!(anchor_shift(0.86, wide), 320.0);
-        // A 4:3 window is the PS2's own layout.
-        for fx in [0.07, 0.5, 0.86] {
-            assert_eq!(anchor_shift(fx, [640.0, 480.0]), 0.0);
-        }
-    }
-
-    /// `re-hud.md` §2.4: a frame pixel is H/378.7 across and H/427.3 down.
-    #[test]
-    fn a_frame_pixel_is_the_ps2s() {
-        let s = frame_scale([640.0, 480.0]);
-        assert!((480.0 / s[0] - 378.7).abs() < 0.1, "{}", 480.0 / s[0]);
-        assert!((480.0 / s[1] - 427.3).abs() < 0.1, "{}", 480.0 / s[1]);
-    }
-
-    /// The target bar's flash as drawn (`re-target-hud.md` §5): a fall from
-    /// 1.0 to 0.6 draws the fill to 0.6 and, in front of it, a copy over
-    /// 0.6–1.0 at the bar's colour fading with the fall's progress, its top
-    /// sinking toward its bottom until FlashyScale (1 frame pixel of the
-    /// element) is left; the backing and the fill carry the group's tint.
-    #[test]
-    fn a_falling_bar_draws_a_thinning_fading_copy() {
-        let mut hud = crate::hud_tree::fixture::target_hud();
-        let ev = "player1.weapon1.target.healthFraction";
-        hud.send(
-            "player1.weapon1.target.teamColor",
-            EventValue::Color([200, 100, 100]),
-            &|_| false,
-        );
-        hud.send(ev, EventValue::Number(1.0), &|_| false);
-        hud.advance(1.0);
-        hud.send(ev, EventValue::Number(0.6), &|_| false);
-        let size = [640.0, 480.0];
-        let quads = |hud: &Hud| {
-            let f = draw(hud, &HudArt::default(), size);
-            assert_eq!(f.verts.len(), 12, "backing, fill, flash");
-            f.verts
-        };
-        let x = |q: &[HudVertex]| (q[0].pos[0], q[1].pos[0]);
-        let h = |q: &[HudVertex]| q[2].pos[1] - q[0].pos[1];
-        let v0 = quads(&hud);
-        let (back, fill, flash) = (&v0[0..4], &v0[4..8], &v0[8..12]);
-        // The fill ends where the copy starts; the copy spans 0.4 of the
-        // bar's width (the fill is 0.6 of it).
-        assert!((x(fill).1 - x(flash).0).abs() < 1e-3);
-        let full = (x(fill).1 - x(fill).0) / 0.6;
-        assert!(((x(flash).1 - x(flash).0) - 0.4 * full).abs() < 1e-3);
-        assert!(
-            (h(flash) - h(fill)).abs() < 1e-3,
-            "full height at the change"
-        );
-        assert_eq!(flash[0].color, fill[0].color);
-        // The tint: the fill red × (192, 224, 224), the backing (39, 40, 46)
-        // × the same, both at the group's 0.8.
-        let want = [200.0 * 192.0, 100.0 * 224.0, 100.0 * 224.0].map(|c| c / 255.0 / 255.0);
-        for (got, want) in fill[0].color.iter().zip(want) {
-            assert!((got - want).abs() < 1e-4, "{:?}", fill[0].color);
-        }
-        assert!((back[0].color[1] - 40.0 * 224.0 / 255.0 / 255.0).abs() < 1e-4);
-        assert!((fill[0].color[3] - 0.8).abs() < 1e-6);
-        // Half way: half the alpha, the top half way down to FlashyScale.
-        hud.advance(0.5);
-        let v1 = quads(&hud);
-        let (fill1, flash1) = (&v1[4..8], &v1[8..12]);
-        assert!((flash1[0].color[3] - 0.4).abs() < 1e-4);
-        let px = h(fill1)
-            / hud.elems[hud.find("player1targethealth_fill").unwrap()]
-                .rect
-                .h;
-        assert!((h(flash1) - (0.5 * h(fill1) + 0.5 * px)).abs() < 1e-3);
-        // The bottom edge stays put.
-        assert!((flash1[2].pos[1] - fill1[2].pos[1]).abs() < 1e-3);
-        // At the end of the fall time the copy is gone.
-        hud.advance(0.51);
-        assert_eq!(draw(&hud, &HudArt::default(), size).verts.len(), 8);
-    }
-}
+mod tests;
 
 #[cfg(test)]
-mod damage_flash_tests {
-    use super::*;
-    #[test]
-    fn damage_flash_covers_the_whole_viewport_with_normal_red_alpha() {
-        let layout = manifest::hud::HudLayout {
-            name: String::new(),
-            nodes: Vec::new(),
-        };
-        let mut hud = Hud::new(&layout, &layout);
-        hud.damage_flash = 0.5;
-        let frame = draw(&hud, &HudArt::default(), [1280.0, 720.0]);
-        assert_eq!(frame.verts.len(), 4);
-        assert_eq!(frame.indices.len(), 6);
-        assert_eq!(frame.verts[0].pos, [0.0, 0.0, 0.0]);
-        assert_eq!(frame.verts[2].pos, [1280.0, 720.0, 0.0]);
-        assert!(frame.verts.iter().all(|v| v.color == [1.0, 0.0, 0.0, 0.5]));
-        assert_eq!(frame.batches[0].texture, "white");
-        assert!(!frame.batches[0].additive);
-        hud.damage_flash = 0.0;
-        assert!(draw(&hud, &HudArt::default(), [1280.0, 720.0])
-            .verts
-            .is_empty());
-    }
-
-    #[test]
-    fn first_person_stereo_scales_the_stock_reticle_around_the_tile_center() {
-        let hud = super::frame_identity::reticle_hud();
-        let art = super::frame_identity::art();
-        let size = [960.0, 720.0];
-        let standard = draw(&hud, &art, size);
-        let stereo = draw_viewport(
-            &hud,
-            &art,
-            size,
-            Viewport::FirstPersonStereo { reticle_tile: Some(144) },
-        );
-        assert!(!standard.verts.is_empty());
-        assert_eq!(stereo.reticle_batch_start, Some(0));
-        assert_eq!(stereo.batches, standard.batches);
-        assert_eq!(stereo.indices, standard.indices);
-        assert_eq!(stereo.verts.len(), standard.verts.len());
-
-        let origin = Frame::window(size).project([0.5, 0.4375]);
-        for (ordinary, tiled) in standard.verts.iter().zip(&stereo.verts) {
-            assert_eq!(ordinary.uv, tiled.uv);
-            assert_eq!(ordinary.color, tiled.color);
-            assert_eq!(ordinary.pos[2], tiled.pos[2]);
-            assert!(((ordinary.pos[0] - origin[0]) * 0.4 - (tiled.pos[0] - 72.0)).abs() < 1e-4);
-            assert!(((ordinary.pos[1] - origin[1]) * 0.4 - (tiled.pos[1] - 792.0)).abs() < 1e-4);
-        }
-        let no_aim_point = draw_viewport(
-            &hud,
-            &art,
-            size,
-            Viewport::FirstPersonStereo { reticle_tile: None },
-        );
-        assert!(no_aim_point.verts.is_empty());
-    }
-
-    #[test]
-    fn first_person_stereo_draws_damage_in_each_eye() {
-        let layout = manifest::hud::HudLayout {
-            name: String::new(),
-            nodes: Vec::new(),
-        };
-        let mut hud = Hud::new(&layout, &layout);
-        let art = HudArt::default();
-        hud.damage_flash = 0.5;
-        assert!(draw_viewport(
-            &hud,
-            &art,
-            [800.0, 720.0],
-            Viewport::FirstPersonStereo { reticle_tile: None },
-        ).verts.is_empty());
-        for size in [[800.0, 720.0], [820.0, 730.0]] {
-            for alpha in [0.5, 0.25, 0.0] {
-                let eye = draw_eye_markers(&hud, &art, size, &[], None, &[], alpha);
-                if alpha == 0.0 {
-                    assert!(eye.verts.is_empty());
-                } else {
-                    assert_eq!(eye.verts.len(), 4);
-                    assert_eq!(eye.verts[0].pos, [0.0, 0.0, 0.0]);
-                    assert_eq!(eye.verts[2].pos, [size[0], size[1], 0.0]);
-                    assert!(eye.verts.iter().all(|v| v.color == [1.0, 0.0, 0.0, alpha]));
-                }
-            }
-        }
-    }
-}
+mod damage_flash_tests;
 
 /// Issue #194 B22: the name tags draw natively, in the event feed's own font.
 #[cfg(test)]
-mod name_tag_tests {
-    use super::*;
-    use crate::hud::NameTagDraw;
-    use manifest::hud::{HudArg, HudGlyph, HudLayout, HudNode};
+mod name_tag_tests;
 
-    fn node(name: &str, args: &[HudArg], children: Vec<HudNode>) -> HudNode {
-        HudNode {
-            name: name.into(),
-            args: args.to_vec(),
-            children,
-        }
-    }
-
-    /// A HUD whose only element is the event feed's message box, in `feedfont` at 0.8 x 0.9.
-    fn feed_hud() -> Hud {
-        let s = |v: &str| HudArg::Str(v.into());
-        let n = HudArg::Num;
-        let layout = HudLayout {
-            name: "t".into(),
-            nodes: vec![node(
-                "MultiLineText",
-                &[s("player1messages")],
-                vec![
-                    node("TextFont", &[s("FeedFont")], vec![]),
-                    node("TextScale", &[n(0.8), n(0.9)], vec![]),
-                    node("EventText", &[s(crate::hud::MESSAGE_EVENT)], vec![]),
-                ],
-            )],
-        };
-        let none = HudLayout {
-            name: "none".into(),
-            nodes: vec![],
-        };
-        Hud::new(&layout, &none)
-    }
-
-    /// A font on page `page` with a 10-texel glyph for every character of `chars`.
-    fn font(name: &str, page: &str, chars: &str) -> HudFont {
-        HudFont {
-            name: name.into(),
-            line_height: 12,
-            pages: vec![page.into()],
-            glyphs: chars
-                .chars()
-                .map(|c| HudGlyph {
-                    code: c as u32 as _,
-                    page: 0,
-                    advance: 8,
-                    x0: 0,
-                    x1: 7,
-                    y0: 1,
-                    y1: 11,
-                    uv: [0.0, 1.0, 0.0, 1.0],
-                })
-                .collect(),
-        }
-    }
-
-    const LETTERS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-    /// The name keyboard's symbols page (`shell_ps2::profiles`).
-    const SYMBOLS: &str = "0123456789 !\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
-
-    fn art() -> HudArt {
-        let mut art = HudArt::default();
-        let all = format!("{LETTERS}{SYMBOLS}");
-        art.fonts
-            .insert("feedfont".into(), font("feedfont", "feedpage", &all));
-        art.fonts.insert(
-            crate::hud_tree::DEFAULT_FONT.into(),
-            font("tiny", "tinypage", &all),
-        );
-        art
-    }
-
-    fn tag(name: &str, at: [f32; 2]) -> NameTagDraw {
-        NameTagDraw {
-            at,
-            name: name.into(),
-            friend: true,
-            alpha: 1.0,
-        }
-    }
-
-    fn tag_boxes(f: &HudFrame) -> Vec<[f32; 4]> {
-        f.boxes
-            .iter()
-            .filter(|(e, _)| *e == NAME_TAG_BOX)
-            .map(|(_, b)| *b)
-            .collect()
-    }
+#[cfg(test)]
+mod prompt_tests {
+    use super::{prompt_at, PromptPress};
 
     #[test]
-    fn name_tags_draw_in_the_hud_font() {
-        let art = art();
-        let mut hud = feed_hud();
-        // Wide quarter cell: the tag's glyphs are the feed font's, inside the cell.
-        let f = Frame::cell([1280.0, 720.0], 1.0);
-        hud.name_tags = vec![tag("Han", [640.0, 360.0])];
-        let out = draw_in(&hud, &art, &f);
-        assert!(!out.batches.is_empty());
-        assert!(
-            out.batches.iter().all(|b| b.texture == "feedpage"),
-            "the feed's font page, not the default font's"
-        );
-        let boxes = tag_boxes(&out);
-        assert_eq!(boxes.len(), 3, "one quad per letter");
-        // The feed's text scale times the cell's frame scale.
-        let k = f.scale();
-        let w = boxes[0][2] - boxes[0][0];
-        assert!((w - 7.0 * 0.8 * k[0]).abs() < 1e-3, "{w}");
-        for b in &boxes {
-            assert!(b[0] >= 0.0 && b[2] <= 1280.0 && b[1] >= 0.0 && b[3] <= 720.0);
-            assert!(b[3] <= 360.0 + 1e-3, "bottom on the anchor: {b:?}");
-        }
-        // The HUD Size setting shrinks the tag with the feed.
-        let small = draw_in(&hud, &art, &Frame::cell([1280.0, 720.0], 0.7));
-        let ws = tag_boxes(&small)[0];
-        assert!((ws[2] - ws[0]) < w * 0.75);
-        // A tiny cell: never shorter than the floor (glyph ink 10 of a 12-texel line).
-        let tiny = draw_in(&hud, &art, &Frame::cell([160.0, 90.0], 0.7));
-        let t = tag_boxes(&tiny)[0];
-        assert!(
-            (t[3] - t[1]) >= NAME_TAG_MIN_PX * 10.0 / 12.0 - 1e-3,
-            "{t:?}"
-        );
-        // No feed in the layout: the default font.
-        let mut bare = Hud::new(
-            &HudLayout {
-                name: "e".into(),
-                nodes: vec![],
-            },
-            &HudLayout {
-                name: "e".into(),
-                nodes: vec![],
-            },
-        );
-        bare.name_tags = hud.name_tags.clone();
-        let out = draw_in(&bare, &art, &f);
-        assert!(out.batches.iter().all(|b| b.texture == "tinypage"));
-    }
-
-    /// A tall cell (3 or 4 players): the tag stays at its full-cell pixel, not moved onto the
-    /// cell's 4:3 band.
-    #[test]
-    fn name_tags_sit_at_their_full_cell_pixel_in_a_tall_cell() {
-        let art = art();
-        let mut hud = feed_hud();
-        let f = Frame::cell([480.0, 1000.0], 1.0);
-        assert!(f.proj[1] > 0.0, "a banded cell");
-        hud.name_tags = vec![tag("Leia", [240.0, 100.0])];
-        let boxes = tag_boxes(&draw_in(&hud, &art, &f));
-        assert_eq!(boxes.len(), 4);
-        let left = boxes.iter().map(|b| b[0]).fold(f32::MAX, f32::min);
-        let right = boxes.iter().map(|b| b[2]).fold(f32::MIN, f32::max);
-        let bottom = boxes.iter().map(|b| b[3]).fold(f32::MIN, f32::max);
-        // Centred on x 240 (the last advance's slack aside), bottom at y 100.
-        let k = f.scale();
-        assert!(((left + right) * 0.5 - 240.0).abs() <= 2.0 * 0.8 * k[0] + 1e-3);
-        let height = (12.0 * 0.9 * k[1]).max(NAME_TAG_MIN_PX);
-        assert!(
-            bottom <= 100.0 + 1e-3 && bottom >= 100.0 - height,
-            "{bottom}"
-        );
-    }
-
-    /// Every character of the name keyboard draws a quad when the feed's font has it; one the
-    /// font lacks is dropped, the same as in a feed line (`Ctx::run`).
-    #[test]
-    fn name_tags_cover_the_name_keyboard() {
-        let art = art();
-        let mut hud = feed_hud();
-        let f = Frame::window([1280.0, 720.0]);
-        let drawn = SYMBOLS.chars().count();
-        hud.name_tags = vec![tag(SYMBOLS, [640.0, 360.0])];
-        assert_eq!(tag_boxes(&draw_in(&hud, &art, &f)).len(), drawn);
-        hud.name_tags = vec![tag(LETTERS, [640.0, 360.0])];
-        assert_eq!(tag_boxes(&draw_in(&hud, &art, &f)).len(), LETTERS.len());
-        hud.name_tags = vec![tag("Han\u{2603}", [640.0, 360.0])];
-        assert_eq!(tag_boxes(&draw_in(&hud, &art, &f)).len(), 3);
-    }
-
-    /// A sniper scope covers the world: no tags over it.
-    #[test]
-    fn name_tags_hide_under_the_scope() {
-        let art = art();
-        let mut hud = feed_hud();
-        hud.name_tags = vec![tag("Han", [320.0, 180.0])];
-        hud.scope = Some(crate::hud_scope::ScopeView);
-        let out = draw_in(&hud, &art, &Frame::window([640.0, 360.0]));
-        assert!(tag_boxes(&out).is_empty());
+    fn a_click_presses_the_prompt_it_is_on() {
+        // Two stacked prompts whose padding overlaps from 28 to 32.
+        let prompts = [
+            (PromptPress::Back, [0.0, 10.0, 50.0, 32.0]),
+            (PromptPress::Help, [0.0, 28.0, 50.0, 50.0]),
+        ];
+        assert_eq!(prompt_at(&prompts, [5.0, 15.0]), Some(PromptPress::Back));
+        assert_eq!(prompt_at(&prompts, [5.0, 29.0]), Some(PromptPress::Back));
+        assert_eq!(prompt_at(&prompts, [5.0, 31.0]), Some(PromptPress::Help));
+        assert_eq!(prompt_at(&prompts, [60.0, 15.0]), None);
     }
 }
 
 #[cfg(test)]
-mod primitive_tests {
-    use super::*;
-    use manifest::hud::HudLayout;
-
-    fn draw(f: impl FnOnce(&mut Ctx<'_>, &Screen)) -> HudFrame {
-        let empty = HudLayout {
-            name: "t".into(),
-            nodes: Vec::new(),
-        };
-        let (hud, art) = (Hud::new(&empty, &empty), HudArt::default());
-        let mut ctx = Ctx {
-            hud: &hud,
-            art: &art,
-            out: HudFrame::default(),
-            clip: None,
-        };
-        let s = Screen {
-            origin: [100.0, 50.0],
-            scale: [2.0, 2.0],
-        };
-        f(&mut ctx, &s);
-        ctx.out
-    }
-
-    fn white(f: &HudFrame, verts: usize, tris: usize, rgba: [f32; 4]) {
-        assert_eq!(f.verts.len(), verts);
-        assert_eq!(f.indices.len(), 3 * tris);
-        assert!(f.indices.iter().all(|&i| (i as usize) < verts));
-        assert_eq!(f.batches.len(), 1);
-        assert_eq!(f.batches[0].texture, "white");
-        assert!(f
-            .verts
-            .iter()
-            .all(|v| v.color == rgba && v.uv == [0.5, 0.5]));
-    }
-
-    /// A segment is a quad `width` across about its line, in the screen's
-    /// units; a zero-length one draws nothing.
-    #[test]
-    fn a_segment_is_a_quad_about_its_line() {
-        let rgba = [0.1, 0.2, 0.3, 0.4];
-        let f = draw(|c, s| c.segment(s, [0.0, 0.0], [10.0, 0.0], 4.0, rgba));
-        white(&f, 4, 2, rgba);
-        let ys: Vec<f32> = f.verts.iter().map(|v| v.pos[1]).collect();
-        let xs: Vec<f32> = f.verts.iter().map(|v| v.pos[0]).collect();
-        assert_eq!(ys.iter().cloned().fold(f32::MIN, f32::max), 54.0);
-        assert_eq!(ys.iter().cloned().fold(f32::MAX, f32::min), 46.0);
-        assert_eq!(xs.iter().cloned().fold(f32::MAX, f32::min), 100.0);
-        assert_eq!(xs.iter().cloned().fold(f32::MIN, f32::max), 120.0);
-        let none = draw(|c, s| c.segment(s, [3.0, 3.0], [3.0, 3.0], 4.0, rgba));
-        assert!(none.verts.is_empty() && none.batches.is_empty());
-    }
-
-    /// A ring's vertices lie on its inner and outer circles; a dot's on its
-    /// rim about its centre.
-    #[test]
-    fn rings_and_dots_lie_on_their_circles() {
-        let rgba = [1.0; 4];
-        let f = draw(|c, s| c.ring(s, [10.0, 10.0], 5.0, 2.0, rgba));
-        white(
-            &f,
-            2 * CIRCLE_SIDES as usize,
-            2 * CIRCLE_SIDES as usize,
-            rgba,
-        );
-        for (k, v) in f.verts.iter().enumerate() {
-            let r = Vec2::new(v.pos[0] - 120.0, v.pos[1] - 70.0).length() / 2.0;
-            let want = if k % 2 == 0 { 4.0 } else { 6.0 };
-            assert!((r - want).abs() < 1e-3, "{k} {r}");
-        }
-        let f = draw(|c, s| c.dot(s, [10.0, 10.0], 3.0, rgba));
-        white(&f, 1 + CIRCLE_SIDES as usize, CIRCLE_SIDES as usize, rgba);
-        assert_eq!(f.verts[0].pos, [120.0, 70.0, 0.0]);
-        for v in &f.verts[1..] {
-            let r = Vec2::new(v.pos[0] - 120.0, v.pos[1] - 70.0).length() / 2.0;
-            assert!((r - 3.0).abs() < 1e-3);
-        }
-    }
-
-    /// Shapes drawn one after another share one white batch.
-    #[test]
-    fn shapes_share_the_white_batch() {
-        let rgba = [1.0; 4];
-        let f = draw(|c, s| {
-            c.segment(s, [0.0, 0.0], [1.0, 1.0], 1.0, rgba);
-            c.ring(s, [0.0, 0.0], 2.0, 1.0, rgba);
-            c.dot(s, [0.0, 0.0], 1.0, rgba);
-        });
-        assert_eq!(f.batches.len(), 1);
-        assert_eq!(f.batches[0].count as usize, f.indices.len());
-    }
-}
+mod primitive_tests;

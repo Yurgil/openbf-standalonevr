@@ -99,8 +99,7 @@ impl World {
 
     /// The team's i-th member: its slots in order, then (for a native team)
     /// the members that never spawned. A native team's list is taken once
-    /// and kept: a member spawned again lands in a new slot
-    /// (`Sim::spawn_native_character`) and keeps its place through
+    /// and kept: a member entering from a placeholder keeps its place through
     /// `char_alias`, where a fresh scan would shift every later member onto
     /// the units just spawned. Death Star's 45 s hangar
     /// `Ambush("hangar_ambush_spawn", 6, 5)` after `defend_ambush`'s three
@@ -235,12 +234,9 @@ impl World {
             }
             return;
         }
-        let old = sim
-            .units
-            .get(self.char_slot(c) as usize)
-            .filter(|u| u.team == team && !u.alive)
-            .map(|u| u.spec.class);
-        if let Some(h) = sim.spawn_native_member(team, pos, old) {
+        let slot = self.char_slot(c);
+        let previous = (slot < PLACEHOLDER).then_some(slot);
+        if let Some(h) = sim.spawn_native_member(team, pos, previous) {
             if h.index != c {
                 self.char_alias.insert(c, h.index);
             }

@@ -73,6 +73,9 @@ fn fs_filter(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let px = vec2<i32>(pos.xy);
     let n = i32(fp.p.z);
     let low = box_sum(t_rows, px, vec2<i32>(0, 1), px.y - n / 2, n) / f32(n);
+    if HDR {
+        return filter_out_hdr(px, low);
+    }
     if fp.p.w > 0.0 {
         let original = textureLoad(t_disp, px, 0).rgb;
         return vec4<f32>(f_srgb_to_linear(mix(original, low, fp.p.w)), 1.0);
@@ -126,6 +129,9 @@ fn fs_filter_half(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let half_size = vec2<f32>(textureDimensions(t_rows));
     let shift = select(0.0, 0.5, (i32(fp.p.z) & 1) == 0);
     let low = textureSampleLevel(t_rows, s_pair, (pos.xy * 0.5 + shift) / half_size, 0.0).rgb;
+    if HDR {
+        return filter_out_hdr(px, low);
+    }
     if fp.p.w > 0.0 {
         let original = textureLoad(t_disp, px, 0).rgb;
         return vec4<f32>(f_srgb_to_linear(mix(original, low, fp.p.w)), 1.0);
@@ -137,4 +143,18 @@ fn fs_filter_half(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     let v = textureLoad(t_disp, px, 0).rgb;
     let out = min(v + add, vec3<f32>(1.0));
     return vec4<f32>(f_srgb_to_linear(out), 1.0);
+}
+
+// The High tiers' HDR world (#198, `render::hdr`): `t_frame` and `t_disp` are
+// the same copy, which holds display values, maybe above 1. The last pass
+// thresholds and adds as above without the clamp at white. The row means'
+// 10-bit target still holds the low-pass to display white.
+override HDR: bool = false;
+
+fn filter_out_hdr(px: vec2<i32>, low: vec3<f32>) -> vec4<f32> {
+    let original = textureLoad(t_disp, px, 0).rgb;
+    if fp.p.w > 0.0 {
+        return vec4<f32>(mix(original, low, fp.p.w), 1.0);
+    }
+    return vec4<f32>(original + fp.p.y * max(low - vec3<f32>(fp.p.x), vec3<f32>(0.0)), 1.0);
 }

@@ -79,6 +79,62 @@ fn near(what: &str, got: f32, want: f32, tol: f32) {
     );
 }
 
+/// The bottom button prompts, as drawn, are where a click finds them: on the
+/// menus and on every Galactic Conquest screen.
+#[test]
+fn the_drawn_bottom_prompts_take_a_click() {
+    use ui::hud_draw::PromptPress;
+    use ui::shell_ps2::{galactic::GcScreen, Page, ShellMenus};
+    let size = [1280, 720];
+    let Some(mut v) = view(size) else { return };
+    // What a sweep of the window's lower part finds: each press's middle.
+    let found = |v: &HudView| {
+        let mut out: Vec<(PromptPress, [f32; 2], u32)> = Vec::new();
+        for y in (400..720).step_by(4) {
+            for x in (0..1280).step_by(4) {
+                let p = [x as f32, y as f32];
+                let Some(press) = v.prompt_at(p) else {
+                    continue;
+                };
+                match out.iter_mut().find(|o| o.0 == press) {
+                    Some(o) => {
+                        o.1 = [o.1[0] + p[0], o.1[1] + p[1]];
+                        o.2 += 1;
+                    }
+                    None => out.push((press, p, 1)),
+                }
+            }
+        }
+        out.into_iter()
+            .map(|(press, s, n)| (press, [s[0] / n as f32, s[1] / n as f32]))
+            .collect::<Vec<_>>()
+    };
+    let at = |f: &[(PromptPress, [f32; 2])], p| f.iter().find(|o| o.0 == p).map(|o| o.1);
+    let mut m = ShellMenus::new(&|_k, en| en.to_owned());
+    m.page = Page::Singleplayer;
+    v.update_shell(&m, false, size);
+    let f = found(&v);
+    println!("singleplayer {f:?}");
+    let (back, accept) = (at(&f, PromptPress::Back), at(&f, PromptPress::Accept));
+    assert!(back.is_some_and(|b| b[0] < 400.0 && b[1] > 600.0), "{f:?}");
+    assert!(
+        accept.is_some_and(|a| a[0] > 880.0 && a[1] > 600.0),
+        "{f:?}"
+    );
+    m.page = Page::GalacticConquest;
+    for screen in [
+        GcScreen::GalaxyOverview,
+        GcScreen::BodyView,
+        GcScreen::Purchase,
+    ] {
+        m.galactic.set_screen(screen);
+        v.update_shell_galactic(&m, false, &Default::default(), size);
+        let f = found(&v);
+        println!("{screen:?} {f:?}");
+        assert!(at(&f, PromptPress::Back).is_some(), "{screen:?} {f:?}");
+    }
+}
+
 #[test]
 fn the_4_3_layout_is_the_ps2_frames() {
     let Some(v) = view([640, 480]) else { return };
@@ -1001,97 +1057,6 @@ fn bf1_native_weapons_without_a_model_show_a_bf2_stand_in() {
         let mesh = v.weapon_mesh(1, &row).1;
         println!("{class}: row 1 model {mesh:?}");
         assert_eq!(mesh.as_deref(), Some(*stand_in), "{class}");
-    }
-}
-
-/// Census (run by hand, `--ignored --nocapture`): every native weapon of
-/// both games' side files and the model each HUD row shows for it (issue
-/// #161's audit table), `None` meaning the row falls back to the icon.
-#[test]
-#[ignore]
-fn census_native_weapons_in_bf2s_hud() {
-    let Some(v) = view([640, 480]) else {
-        return;
-    };
-    for game in ["bf1", "bf2"] {
-        let db = side_db(game);
-        let mut names: Vec<_> = db
-            .names()
-            .filter(|n| db.get(n).is_some_and(|d| d.kind == "wpnc"))
-            .filter(|n| {
-                [
-                    "ewk_", "wok_", "gun_", "geo_", "tat_", "snw_", "hot_", "des_", "gar_",
-                ]
-                .iter()
-                .any(|p| n.starts_with(p))
-            })
-            .map(str::to_owned)
-            .collect();
-        names.sort();
-        for n in &names {
-            let w = hud_row(&db, n);
-            let rows: Vec<_> = [1u8, 2].iter().map(|r| v.weapon_mesh(*r, &w).1).collect();
-            println!("{game} {n}: key {} icon {:?} rows {rows:?}", w.key, w.icon);
-        }
-    }
-}
-
-/// Census (run by hand, `--ignored --nocapture`): for every weapon class
-/// of each game's side files and both HUD rows, the model the port shows
-/// against the PS2's rule on the class's own key (`hudtransforms[key]`,
-/// else the model named `key`; `re-hud.md` §2.5, §3), and against the old
-/// rule that read the table with the class name whenever the key had no
-/// entry. A BF2 weapon the port shows another weapon's model for is a bug;
-/// a BF1 one is the `[ours]` class key, listed to be read.
-#[test]
-#[ignore]
-fn census_weapons_shown_with_another_weapons_hud_model() {
-    let Some(v) = view([640, 480]) else {
-        return;
-    };
-    for game in ["bf2", "bf1"] {
-        let db = side_db(game);
-        let mut names: Vec<_> = db
-            .names()
-            .filter(|n| db.get(n).is_some_and(|d| d.kind == "wpnc"))
-            .map(str::to_owned)
-            .collect();
-        names.sort();
-        let (mut old_off, mut now_off) = (0, 0);
-        for row in [1u8, 2] {
-            for n in &names {
-                let w = hud_row(&db, n);
-                let own = ui::hud::HudWeapon {
-                    class: String::new(),
-                    bf2: true,
-                    icon: None,
-                    ..w.clone()
-                };
-                let old = ui::hud::HudWeapon {
-                    class: n.clone(),
-                    bf2: false,
-                    ..w.clone()
-                };
-                let ps2 = v.weapon_mesh(row, &own).1;
-                let (now_key, now) = v.weapon_mesh(row, &w);
-                let was = v.weapon_mesh(row, &old).1;
-                if was != ps2 && was.is_some() {
-                    old_off += 1;
-                    println!(
-                        "{game} row{row} {n}: sends {}, own model {ps2:?}, old rule {was:?}",
-                        w.key
-                    );
-                }
-                if now != ps2 && now.is_some() {
-                    now_off += 1;
-                    println!(
-                        "{game} row{row} {n}: sends {}, own model {ps2:?}, NOW {now:?} (table key {now_key})",
-                        w.key
-                    );
-                }
-            }
-        }
-        println!("{game}: {old_off} rows off under the old rule, {now_off} now");
     }
 }
 

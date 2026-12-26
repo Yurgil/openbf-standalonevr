@@ -169,13 +169,22 @@ pub mod points {
 /// The objective text key a flag event shows team `viewer` (card GCTF):
 /// in 2-flag "friend" is the flag's own team (`flag_team`), in 1-flag the
 /// team of the unit that took, dropped or captured it (`actor_team`).
-pub fn flag_message_key(two_flag: bool, flag_team: u8, actor_team: u8, viewer: u8, ev: &str) -> String {
+pub fn flag_message_key(
+    two_flag: bool,
+    flag_team: u8,
+    actor_team: u8,
+    viewer: u8,
+    ev: &str,
+) -> String {
     let (kind, friend) = if two_flag {
         ("flag", flag_team == viewer)
     } else {
         ("oneflag", actor_team == viewer)
     };
-    format!("game.{kind}.{}.{ev}", if friend { "friend" } else { "enemy" })
+    format!(
+        "game.{kind}.{}.{ev}",
+        if friend { "friend" } else { "enemy" }
+    )
 }
 
 /// The English lines the feed is built from, by BF2's own Locl hashes (§1's
@@ -230,7 +239,11 @@ const COMMAND_POST: (u32, &str) = (0x7e64_bc51, "Command Post");
 /// read in BF1's table (the map's own on a BF1 map, else `common_bf1` under
 /// `assets_dir`, which BF2 Hoth borrows), the disc's text as it is, joined into one
 /// paragraph. None for a team with none, or a key the table lacks.
-fn conquest_objectives(texts: &Texts, assets_dir: &Path, walk: &crate::walk::WalkSim) -> [Option<String>; 2] {
+fn conquest_objectives(
+    texts: &Texts,
+    assets_dir: &Path,
+    walk: &crate::walk::WalkSim,
+) -> [Option<String>; 2] {
     if walk.objectives.is_empty() {
         return [None, None];
     }
@@ -253,9 +266,12 @@ fn conquest_objectives(texts: &Texts, assets_dir: &Path, walk: &crate::walk::Wal
             .filter(|(f, _)| f.eq_ignore_ascii_case(faction))
             .map(|(_, k)| text(k))
             .collect();
-        lines
-            .filter(|l| !l.is_empty())
-            .map(|l| l.iter().map(|t| format!("{t}.")).collect::<Vec<_>>().join(" "))
+        lines.filter(|l| !l.is_empty()).map(|l| {
+            l.iter()
+                .map(|t| format!("{t}."))
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
     })
 }
 
@@ -1240,7 +1256,11 @@ impl EventFeed {
                 Event::FlagCaptured { flag, team, .. } => (flag, team, "captured"),
                 _ => continue,
             };
-            let Some(f) = ctf.flags.get(usize::from(flag)).filter(|f| f.ground.is_some()) else {
+            let Some(f) = ctf
+                .flags
+                .get(usize::from(flag))
+                .filter(|f| f.ground.is_some())
+            else {
                 continue;
             };
             let key = flag_message_key(two, f.team, team, my_team, ev);
@@ -1382,6 +1402,7 @@ impl EventFeed {
         }
         let mut positive = 0;
         let my_team = sim.units[viewer.index as usize].team;
+        let my_slot = sim.units[viewer.index as usize].spec.player_slot;
         // A team as the viewer's team sees it (§1.2).
         let relation = |team: u8| {
             if sim.allied(my_team, team) {
@@ -1744,16 +1765,16 @@ impl EventFeed {
                         self.say(text, relation(loser), tick);
                     }
                 }
-                // The LOCAL player's own orders, and only theirs — slot 0 is
-                // the local player everywhere in this binary. The press shows
-                // the cross (card SQHUD); the PS2 prints no line.
-                Event::Command { slot: 0, kind, .. } => {
+                // The viewer's own orders, and only theirs: in splitscreen and
+                // over LAN every player has a feed of their own. The press
+                // shows the cross (card SQHUD); the PS2 prints no line.
+                Event::Command { slot, kind, .. } if my_slot == Some(slot) => {
                     // The seat it came from: the field orders are given on
                     // foot, the rest from the issuer's seat (a seated order
                     // whose seat is gone by now shows the driver's).
                     let seated = kind > core::squad::Order::MoveOut as u8;
                     let seat = seated.then(|| {
-                        sim.order_seat(0)
+                        sim.order_seat(slot)
                             .map_or(core::squad::OrderSeat::Driver, |(_, s)| s)
                     });
                     self.order = Some(Press {
@@ -1764,8 +1785,8 @@ impl EventFeed {
                     });
                 }
                 Event::OrderTaken {
-                    slot: 0, did: true, ..
-                } => {
+                    slot, did: true, ..
+                } if my_slot == Some(slot) => {
                     if let Some(o) = &mut self.order {
                         o.took += 1;
                     }

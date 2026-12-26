@@ -934,7 +934,10 @@ impl CampaignRuntime {
         }
     }
 
-    #[allow(clippy::too_many_arguments, reason = "the per-tick inputs the runtime reads")]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the per-tick inputs the runtime reads"
+    )]
     pub fn step(
         &mut self,
         sim: &mut Sim,
@@ -1133,6 +1136,27 @@ pub(crate) fn unit_world_pos(sim: &Sim, u: &core::unit::Unit) -> Vec3 {
 }
 
 impl World {
+    /// Only Rise of the Empire's Jedi Temple mission, never Instant Action.
+    pub(crate) fn knightfall(&self) -> bool {
+        self.is_campaign && self.map == "cor1"
+    }
+
+    /// cor1c_c registers some ambushes twice and others again on the next
+    /// objective. Keep the newest request per entrance, then retire any
+    /// untriggered ambush when the three masters arrive. Leave unrelated
+    /// region handlers (notably the holocrons) alone.
+    pub(crate) fn retire_ambushes(&mut self, it: &Interp, region: Option<u32>) {
+        for h in &mut self.handlers {
+            if !h.released
+                && h.kind == EventKind::EnterRegion
+                && region.is_none_or(|r| h.filter == Filter::Region(r))
+                && it.function_name(&h.func) == Some("SetupAmbushTrigger.1")
+            {
+                h.released = true;
+            }
+        }
+    }
+
     pub(crate) fn report(&mut self, msg: &str) {
         if self.reported.insert(msg.to_owned()) {
             eprintln!("campaign script: {msg}");

@@ -51,6 +51,14 @@ impl Ctx<'_> {
                             let next = (cur as f32 + n).fmax(0.0).round() as u32;
                             sim.set_native_reinforcements(t, Some(next));
                         }
+                    } else if n < 0.0 && w.knightfall() && sim_team(&it.global("AMB")) == Some(t) {
+                        // OURS: Objective6 normally refills the whole knight
+                        // pool forever. Allow one escort per master, counting
+                        // survivors first. Never remove a living combatant.
+                        // measure: live knights and losses in the final stand.
+                        let escorts = sim_team(&it.global("BOS")).map_or(0, |b| w.team_size(b));
+                        w.retire_ambushes(it, None);
+                        sim.set_native_reinforcements(t, Some(escorts));
                     } else if n < 0.0 {
                         sim.set_native_reinforcements(t, None);
                     } else {
@@ -162,12 +170,9 @@ impl Ctx<'_> {
                 // SWBFRNT2.ELF FUN_0018d3f8 (lines 32725-32747) -> FUN_0036bec0:
                 // sets wave delay and release interval for one team.
                 if let (Some(delay), Some(interval), Some(t)) =
-                    (num(a, 0), num(a, 1), sim_team(arg(a, 2)).filter(|t| *t < 2))
+                    (num(a, 0), num(a, 1), sim_team(arg(a, 2)))
                 {
-                    let delay = delay.fmax(0.0);
-                    let interval = interval.fmax(0.0);
-                    sim.waves[usize::from(t)].delay = delay;
-                    sim.waves[usize::from(t)].interval = interval;
+                    sim.set_team_spawn_delay(t, delay, interval);
                 }
                 nothing()
             }
@@ -271,9 +276,19 @@ impl Ctx<'_> {
                             "hard" => 3,
                             _ => 0,
                         });
-                    self.sim
-                        .mission_ai
+                    // OURS: Normal usually reads the PS2 hard row. Honor
+                    // Knightfall's medium ally/enemy adjustment on Normal
+                    // too, without changing the user's tier or Hard/Elite.
+                    // measure: clone losses through the library and finale.
+                    sim.mission_ai
                         .set_skill_delta(human_team as i32, others as i32, level);
+                    if w.knightfall()
+                        && sim.difficulty == core::skill::Difficulty::Normal
+                        && level == Some(2)
+                    {
+                        sim.mission_ai
+                            .set_skill_delta(human_team as i32, others as i32, Some(3));
+                    }
                 }
                 nothing()
             }

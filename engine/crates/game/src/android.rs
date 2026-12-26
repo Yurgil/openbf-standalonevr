@@ -27,11 +27,16 @@ fn android_main(app: AndroidApp) {
     }
 }
 
+/// Use the app's private directory, or an isolated directory in a headless test.
+pub fn init_storage(private: &std::path::Path) {
+    crate::profile::ANDROID_DATA_DIR.get_or_init(|| private.join("openbf_data"));
+}
+
 fn run(app: AndroidApp) -> Result<()> {
     let private = app
         .internal_data_path()
         .context("Private app storage is unavailable")?;
-    crate::profile::ANDROID_DATA_DIR.get_or_init(|| private.join("openbf_data"));
+    init_storage(&private);
 
     let root = app.external_data_path().unwrap_or(private);
     let assets = root.join("assets_baked");

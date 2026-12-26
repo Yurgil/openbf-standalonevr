@@ -53,6 +53,7 @@ impl SupportGrip {
         vis: Option<&SoldierVisuals>,
         input: Option<&mut TrackedInfantry>,
         left: Option<Vec3>,
+        displayed: Option<TrackedWeapon>,
     ) {
         self.sample(pressed, || {
             let input = input.as_deref()?;
@@ -62,7 +63,10 @@ impl SupportGrip {
             let palm = wrist.transform_point3(PALM);
             let eye = input.eye_origin(&walk.sim)?;
             let unit = walk.sim.unit(input.unit)?;
-            let model = walk.sim.tracked_weapon_model_at(input.unit, *weapon, eye)?;
+            // Test the fore-end that the player can see. Steering below still
+            // uses the two live controllers, without filtering the hand twice.
+            let visible = displayed.filter(|pose| pose.class == key.1).unwrap_or(*weapon);
+            let model = walk.sim.tracked_weapon_model_at(input.unit, visible, eye)?;
             let left_world = eye + quat_y(unit.soldier.yaw) * left;
             (left_world.distance_squared(model.transform_point3(palm)) <= GRAB_RADIUS * GRAB_RADIUS
                 && supported_aim(*weapon, palm, left).is_some())
@@ -251,6 +255,68 @@ mod tests {
         assert!((weapon.grip + rotation * (palm - weapon.mount.grip)).distance(left) < 1e-5);
         assert!(supported_aim(weapon, palm, weapon.grip).is_none());
         assert!(supported_aim(weapon, palm, 2.0 * weapon.grip - left).is_none());
+    }
+
+    #[test]
+    #[ignore = "requires a headless GPU and both games' baked classes, soldiers and weapons"]
+    fn baked_rifles_and_launchers_accept_a_real_fore_end_grip() {
+        use crate::{roster, walk::TeamTemplate};
+        let root = std::path::PathBuf::from(std::env::var_os("OPENBF_ASSETS_DIR").unwrap());
+        // Only the renderer path reads the mesh bounds used for a grab.
+        let mut renderer = render::Renderer::new_headless(64, 64).unwrap();
+        for game in ["bf1", "bf2"] {
+            let db = roster::load_classdb(&root.join("classes"), game, &["all", "imp", "rep", "cis"]).unwrap();
+            for faction in ["all", "imp", "rep", "cis"] {
+                let classes = roster::default_classes(game, faction).unwrap();
+                let heavy = match (game, faction) {
+                    ("bf2", "rep") => Some("rep_inf_ep3_officer"),
+                    ("bf2", "all") => Some("all_inf_engineer"),
+                    _ => None,
+                };
+                for name in classes[..2].iter().copied().chain(heavy) {
+                    let kit = roster::ClassRoster::build(&db, name, 0, None).unwrap();
+                    // The Super Battle Droid's primary is on its wrist.
+                    if kit.weapon.name.contains("_wrist_") {
+                        continue;
+                    }
+                    let mut team = TeamTemplate::default_trooper();
+                    team.classes[0].geometry = kit.geometry;
+                    team.classes[0].weapon_geometry = kit.weapon_geometry;
+                    team.classes[0].anim = kit.anim;
+                    let vis = SoldierVisuals::load(&mut renderer, &root, game, &[team.clone(), team]);
+                    let mut walk = WalkSim::new(7, Vec3::ZERO, None);
+                    let class = walk.sim.add_weapon_class(kit.weapon);
+                    let unit = walk.sim.unit_mut(walk.player).unwrap();
+                    unit.weapon_class = class;
+                    unit.weapon_slot = kit.weapon_slot;
+                    unit.first_person = true;
+                    let key = WeaponInHand(walk.player, class, kit.weapon_slot);
+                    let mount = vis.tracked_mount(&walk, class, kit.weapon_slot, 0);
+                    let wrist = vis.support_wrist(&walk, key, mount)
+                        .unwrap_or_else(|| panic!("missing fore-end on {game} {name}"));
+                    let span = wrist.transform_point3(PALM) - mount.grip;
+                    let gun = TrackedWeapon {
+                        class, mount, arm: None, aim: Quat::IDENTITY, grip: Vec3::new(0.2, -0.2, -0.25),
+                    };
+                    let left = gun.grip + gun.model_rotation(Quat::IDENTITY) * span;
+                    let mut input = TrackedInfantry {
+                        unit: walk.player, weapons: [Some(gun), None], eye_offsets: None,
+                        support_wrist: None, trigger_enabled: [true; 2], extra_spread_mdeg: [0; 2],
+                    };
+                    let mut grip = SupportGrip::default();
+                    grip.update(true, &walk, Some(&vis), Some(&mut input), Some(left), None);
+                    assert!(input.support_wrist.is_some(), "{game} {name}");
+                    // A quick controller sweep has moved the raw gun away.
+                    // The palm still touches the gun in the last stereo frame.
+                    input.weapons[0].as_mut().unwrap().grip.x += 0.16;
+                    input.support_wrist = None;
+                    let mut moving = SupportGrip::default();
+                    moving.update(true, &walk, Some(&vis), Some(&mut input), Some(left), Some(gun));
+                    assert!(input.support_wrist.is_some(), "{game} {name} during turn");
+                    println!("{game} {name}: fore-end at {:.0} mm", span.length() * 1000.0);
+                }
+            }
+        }
     }
 
     #[test]

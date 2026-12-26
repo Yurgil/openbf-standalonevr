@@ -4,6 +4,8 @@
 
 use crate::hud_tree::{EventValue, Hud};
 
+pub(crate) const HINT_POPUP_GROUP: &str = "player1HintPopupText.BorderBox";
+
 /// A mission popup (`FUN_0038c7a0`'s kinds: 1 hint, 2 objective, 3
 /// selection).
 #[derive(Debug, Clone, PartialEq)]

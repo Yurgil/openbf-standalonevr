@@ -237,7 +237,27 @@ impl Sim {
             .and_then(|i| self.native_teams[i].reinforcements)
     }
 
+    /// SetSpawnDelayTeam also addresses the local teams. Keep the current
+    /// wave and its assigned slots, as for the two main armies.
+    pub fn set_team_spawn_delay(&mut self, team: u8, delay: f32, interval: f32) {
+        let waves = if let Some(i) = self.native_team_index(team) {
+            &mut self.native_teams[i].waves
+        } else if let Some(waves) = self.waves.get_mut(usize::from(team)) {
+            waves
+        } else {
+            return;
+        };
+        waves.delay = delay.fmax(0.0);
+        waves.interval = interval.fmax(0.0);
+    }
+
     pub(super) fn spend_native_reinforcement(&mut self, team: u8) {
+        // As for Battle::on_death, Rise of the Empire charges the team
+        // from MultiObjectiveContainer's OnCharacterDeath. Paying here as
+        // well would debit two tickets for one casualty in cor1c_c.
+        if self.battle.campaign_rules {
+            return;
+        }
         if let Some(i) = self.native_team_index(team) {
             if let Some(n) = &mut self.native_teams[i].reinforcements {
                 *n = n.saturating_sub(1);
@@ -351,9 +371,8 @@ impl Sim {
         Some(h)
     }
 
-    /// [`Sim::spawn_native_character`] for a member that held class `old`
-    /// in an earlier life (`None`: one the selector left with no class,
-    /// [`NativeClassDraw::unassigned`]). Once the never-spawned members are gone, its
+    /// [`Sim::spawn_native_character`] for a member with a previous unit slot
+    /// (`None` for a first appearance). For a returning member, its
     /// respawn preparation (`FUN_0034ffe0`, from the member update
     /// `FUN_0034cea8`) drew its class again with [`draw_class`], counting
     /// its own old class, and `FUN_0034e1f0` spawns that class.
@@ -361,14 +380,30 @@ impl Sim {
         &mut self,
         team: u8,
         node: (Vec3, f32),
-        old: Option<u8>,
+        previous: Option<u32>,
     ) -> Option<crate::unit::UnitHandle> {
         if team < 2 {
             return self.spawn_ai(team, node.0, node.1);
         }
         let entry = self.native_team_index(team)?;
+        if let Some(slot) = previous {
+            // Reuse this member even when other members have yet to enter.
+            // Otherwise an Ambush consumes another member and the dead
+            // one's wave can bring back a second copy (cor1c_c).
+            let i = slot as usize;
+            let old = self.units.get(i).filter(|u| !u.alive && u.team == team)?;
+            let mut spec = if self.native_teams[entry].draw.is_some() {
+                self.redraw_native_class(entry, Some(old.spec.class))?
+            } else {
+                old.spec.clone()
+            };
+            spec.pos = node.0;
+            spec.yaw = node.1;
+            self.replace_respawned_unit(i, spec, None);
+            return Some(self.handle(i));
+        }
         if self.native_teams[entry].pending.is_empty() && self.native_teams[entry].draw.is_some() {
-            let mut spec = self.redraw_native_class(entry, old)?;
+            let mut spec = self.redraw_native_class(entry, None)?;
             spec.pos = node.0;
             spec.yaw = node.1;
             return self.spawn_scripted_slot(&spec);
@@ -389,11 +424,10 @@ impl Sim {
     fn redraw_native_class(&mut self, entry: usize, old: Option<u8>) -> Option<UnitSpec> {
         let reserve = self.tick < 60 * u64::from(crate::TICK_HZ);
         let draw = self.native_teams[entry].draw.as_mut()?;
-        let k = draw_class(&mut self.lcg, &draw.counts, &draw.limits, reserve);
+        let k = draw_class(&mut self.lcg, &draw.counts, &draw.limits, reserve)?;
         if let Some(c) = old.and_then(|o| draw.counts.get_mut(usize::from(o))) {
             *c = c.saturating_sub(1);
         }
-        let k = k?;
         draw.counts[k] += 1;
         if old.is_none() {
             draw.unassigned = draw.unassigned.saturating_sub(1);
@@ -515,8 +549,12 @@ impl Sim {
             })
             .map(|post| post.count)
             .fold(owned, u32::saturating_add);
+        // A finite pool includes members already alive, just as for
+        // Battle::try_spawn. Three tickets for three scripted bosses must
+        // never buy a replacement while the other two are still fighting.
+        let tickets = self.native_teams[entry].reinforcements.unwrap_or(u32::MAX);
         let alive = self.alive_units().filter(|(_, u)| u.team == team).count();
-        alive < limit as usize
+        alive < limit.min(tickets) as usize
     }
 
     fn native_spawn_point(&mut self, team: u8) -> Option<(Vec3, f32)> {
@@ -1093,6 +1131,59 @@ mod tests {
     }
 
     #[test]
+    fn finite_native_tickets_include_living_members() {
+        let mut sim = Sim::empty(42);
+        let mut p = post(&mut sim, 0, -10.0);
+        p.count = 10;
+        sim.set_ally_spawns(vec![p]);
+        sim.set_team_relation(0, 2, true);
+        members(&mut sim, 5);
+        sim.set_native_reinforcements(2, Some(3));
+        sim.populate_native_teams();
+        assert_eq!(sim.alive_units().count(), 3);
+        let h = sim.handle(0);
+        sim.kill_environment(h, crate::sim::DeathCause::DeathRegion);
+        assert_eq!(sim.native_reinforcements(2), Some(2));
+        sim.native_teams[0].waves.wave = 10;
+        sim.respawn_native(0);
+        sim.populate_native_teams();
+        assert_eq!(sim.alive_units().count(), 2);
+        sim.set_native_reinforcements(2, Some(3));
+        sim.respawn_native(0);
+        assert_eq!(sim.alive_units().count(), 3);
+    }
+
+    #[test]
+    fn repeated_ambush_uses_one_member_and_its_own_wave() {
+        let mut sim = Sim::empty(42);
+        let mut p = post(&mut sim, 0, -10.0);
+        p.count = 2;
+        sim.set_ally_spawns(vec![p]);
+        sim.set_team_relation(0, 2, true);
+        members(&mut sim, 2);
+        let main = sim.waves.clone();
+        sim.set_team_spawn_delay(2, 10.0, 0.5);
+        assert_eq!(sim.waves, main);
+        assert_eq!(sim.native_teams[0].waves.delay, 10.0);
+        assert_eq!(sim.native_teams[0].waves.interval, 0.5);
+        sim.set_native_reinforcements(2, Some(0));
+        let at = (Vec3::ZERO, 0.0);
+        let mut h = sim.spawn_native_character(2, at).unwrap();
+        for _ in 0..3 {
+            sim.kill_environment(h, crate::sim::DeathCause::DeathRegion);
+            assert!(sim.units[h.index as usize].respawn_at.is_some());
+            h = sim.spawn_native_member(2, at, Some(h.index)).unwrap();
+            assert_eq!(sim.native_teams[0].pending.len(), 1);
+            assert_eq!(sim.units.len(), 1);
+            assert!(sim.unit(h).unwrap().respawn_at.is_none());
+        }
+        sim.set_native_reinforcements(2, None);
+        sim.populate_native_teams();
+        assert_eq!(sim.alive_units().count(), 2);
+        assert_eq!(sim.units.len(), 2);
+    }
+
+    #[test]
     fn native_reinforcement_zero_blocks_cp_spawn_but_allows_scripted_ambush() {
         let mut sim = Sim::empty(42);
         sim.heightfield = Some(crate::heightfield::Heightfield {
@@ -1182,7 +1273,13 @@ mod tests {
         assert_eq!(sim.unit(h).unwrap().spec.class, 0);
         sim.kill_environment(h, crate::sim::DeathCause::DeathRegion);
         sim.tick = 60 * u64::from(crate::TICK_HZ);
-        let h = sim.spawn_native_member(2, at, Some(0)).unwrap();
+        let previous = h;
+        let h = sim
+            .spawn_native_member(2, at, Some(previous.index))
+            .unwrap();
+        assert_eq!(h.index, previous.index);
+        assert_ne!(h.gen, previous.gen);
+        assert_eq!(sim.units.len(), 1);
         assert_eq!(sim.unit(h).unwrap().spec.class, 1);
         assert_eq!(sim.native_teams[0].draw.as_ref().unwrap().counts, [0, 1]);
     }

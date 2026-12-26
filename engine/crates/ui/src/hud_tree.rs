@@ -18,7 +18,7 @@
 //! multiplies what its children draw ([`Hud::tint`], §6).
 //!
 //! Not interpreted (they wait for their own cards): `Target`,
-//! `ObjectiveList`, `BorderedBox`, the localised static `Text("key")` lines,
+//! `ObjectiveList`, most `BorderedBox` records, the localised static `Text("key")` lines,
 //! `UseChangeColor`.
 
 //! Runtime state and the shared target fixture stay here; regression tests
@@ -1023,6 +1023,15 @@ impl Hud {
     fn element(&mut self, node: &HudNode, kind: Kind, parent: Option<usize>) -> usize {
         let i = self.elems.len();
         let name = text(node, 0).unwrap_or_default().to_owned();
+        // The campaign hint's BorderedBox holds normal popup text and icons.
+        // Preserve their event handlers without interpreting other BorderedBox records.
+        let kind = if node.name.eq_ignore_ascii_case("BorderedBox")
+            && name.eq_ignore_ascii_case(crate::hud_popup::HINT_POPUP_GROUP)
+        {
+            Kind::Group
+        } else {
+            kind
+        };
         self.elems.push(Elem::new(name, kind.clone(), parent));
         for c in &node.children {
             let lname = c.name.to_ascii_lowercase();
