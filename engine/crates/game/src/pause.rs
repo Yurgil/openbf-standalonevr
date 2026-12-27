@@ -232,6 +232,7 @@ pub fn apply_menu_action(
         | MenuAction::SetWindowMode(_)
         | MenuAction::SetQuestStereo(_)
         | MenuAction::SetQuestWeaponMotion(_)
+        | MenuAction::SetQuestHandThrow(_)
         | MenuAction::ToggleLowPowerResolution
         | MenuAction::CycleInputIcons(_)
         | MenuAction::ToggleViewpoint

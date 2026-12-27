@@ -21,6 +21,7 @@ pub(super) struct QuestView {
     anchor: Option<TrackingAnchor>,
     trigger_armed: [bool; 2],
     cancel_pending: [bool; 2],
+    pub(super) grenade: super::quest_grenade::Grenade,
     pub(super) support_grip: SupportGrip,
     pub(super) weapon_motion: super::quest_weapon::WeaponMotion,
     hand_status: Option<[bool; 2]>,
@@ -55,6 +56,13 @@ pub(super) struct TrackingFrame {
 }
 
 impl TrackingFrame {
+    // In the same recentered, yaw-relative coordinates as the Touch grips.
+    pub(super) fn left_belt(&self) -> Vec3 {
+        let head = self.anchor.align_yaw * (self.head.position - self.anchor.center);
+        let yaw = heading(self.anchor.align_yaw * self.head.orientation);
+        head + quat_y(yaw) * Vec3::new(-0.21, -0.59, -0.06)
+    }
+
     pub(super) fn grips(&self, hands: [[XrPose; 2]; 2]) -> [Option<Mat4>; 2] {
         let local = World::anchored(self.anchor.align_yaw, self.anchor.center, Vec3::ZERO);
         hands.map(|[grip, _]| {
@@ -253,12 +261,14 @@ impl QuestView {
     }
 
     fn cancel_weapon_actions(&mut self) {
+        self.grenade.reset();
         self.trigger_armed = [false; 2];
         self.cancel_pending = [true; 2];
     }
 
     pub(super) fn consumed(&mut self, ticks: u32) {
         if ticks != 0 {
+            self.grenade.consumed();
             self.cancel_pending = [false; 2];
         }
     }

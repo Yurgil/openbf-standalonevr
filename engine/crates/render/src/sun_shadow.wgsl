@@ -32,6 +32,12 @@ struct MaskVertex {
     @location(2) @interpolate(flat) light: u32,
 };
 
+@vertex fn vs_posed(@location(0) world: vec3<f32>) -> @builtin(position) vec4<f32> {
+    let p = shadow.light_clip * vec4(world, 1.0);
+    // Cancel most of the terrain receiver bias at the feet.
+    return vec4(p.xy, p.z - 0.90 * shadow.params.z, p.w);
+}
+
 @vertex fn vs_rigid(in: Caster) -> MaskVertex {
     let model = mat4x4<f32>(in.m0, in.m1, in.m2, in.m3);
     return MaskVertex(

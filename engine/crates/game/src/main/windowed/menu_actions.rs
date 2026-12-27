@@ -86,6 +86,7 @@ pub(super) fn persist_host(
         MenuAction::SetAutoQuality(on) => profile.settings.auto_quality = on,
         MenuAction::SetQuestStereo(on) => profile.settings.quest_stereo = on,
         MenuAction::SetQuestWeaponMotion(on) => profile.settings.quest_weapon_motion = on,
+        MenuAction::SetQuestHandThrow(on) => profile.settings.quest_hand_throw = on,
         MenuAction::ToggleLowPowerResolution => {
             profile.settings.low_power_resolution = !profile.settings.low_power_resolution
         }
@@ -93,7 +94,7 @@ pub(super) fn persist_host(
             profile.settings.terrain_lod = !profile.settings.terrain_lod
         }
         MenuAction::ToggleHardShadows => {
-            profile.settings.hard_shadows = !profile.settings.hard_shadows
+            game::graphics_tier::toggle_hard_shadows(&mut profile.settings)
         }
         MenuAction::ToggleSceneSoftness => {
             profile.settings.scene_softness = !profile.settings.scene_softness

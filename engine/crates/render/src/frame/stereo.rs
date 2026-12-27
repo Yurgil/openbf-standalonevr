@@ -13,6 +13,8 @@ pub struct StereoView {
 pub(crate) struct EyeTarget<'a> {
     pub target: &'a super::FrameTarget,
     pub index: usize,
+    pub shadow_center: glam::Vec3,
+    pub shared_map_ready: &'a std::cell::Cell<bool>,
     atlas: &'a wgpu::TextureView,
     rect: [u32; 4],
     copy: bool,
@@ -262,6 +264,8 @@ impl Renderer {
         self.update_falling(center, self.size());
         let mut stats = FrameStats::default();
         let result = (|| {
+            // Never carry readiness across frames, even on early return.
+            let shared_map_ready = std::cell::Cell::new(false);
             for (index, eye) in eyes.iter().enumerate() {
                 let [_, _, width, height] = eye.rect;
                 let target = super::FrameTarget(self.world_scale.target(
@@ -305,6 +309,8 @@ impl Renderer {
                     eye_overlay.as_mut().map(|paint| paint as OverlayFn<'_>),
                     super::SceneTarget::Eye(EyeTarget {
                         target: &target,
+                        shadow_center: center.position,
+                        shared_map_ready: &shared_map_ready,
                         index,
                         atlas: &present.view,
                         rect: eye.rect,

@@ -733,9 +733,13 @@ mod help_fit_tests {
         use menu::{MenuAction, PausePage, Row, SettingsPage};
         let font = crate::shell_ia::tests::small_font();
         for size in [[1080.0, 810.0], [1920.0, 1080.0]] {
-            for stereo in [false, true] {
+            for (page, stereo) in [
+                (SettingsPage::Vr, false),
+                (SettingsPage::Vr, true),
+                (SettingsPage::Immersion, true),
+            ] {
                 let mut model = MenuModel {
-                    page: Some(PausePage::Settings(SettingsPage::Vr)),
+                    page: Some(PausePage::Settings(page)),
                     quest_stereo: Some(stereo),
                     quest_weapon_motion: true,
                     ..Default::default()
@@ -751,6 +755,7 @@ mod help_fit_tests {
                     }
                     let action = match row {
                         Row::QuestStereo => MenuAction::SetQuestStereo(!stereo),
+                        Row::QuestHandThrow => MenuAction::SetQuestHandThrow(true),
                         Row::QuestWeaponMotion => MenuAction::SetQuestWeaponMotion(false),
                         _ => continue,
                     };

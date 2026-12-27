@@ -29,6 +29,7 @@ pub enum SettingsPage {
     Audio,
     Graphics,
     Vr,
+    Immersion,
     Controls,
     KeyboardMouse,
     Gamepad,
@@ -48,6 +49,7 @@ impl SettingsPage {
             Self::Audio => "Audio Options",
             Self::Graphics => "Graphics Options",
             Self::Vr => "VR Options",
+            Self::Immersion => "Immersion",
             Self::Controls => "Controls",
             Self::KeyboardMouse => "Keyboard / Mouse",
             Self::Gamepad => "Gamepad",
@@ -82,7 +84,13 @@ impl SettingsPage {
                 NetworkMeter,
                 ResetGraphics,
             ],
-            Self::Vr => &[QuestStereo, QuestWeaponMotion, HudLayout, LowPowerResolution],
+            Self::Vr => &[
+                QuestStereo,
+                Settings(Self::Immersion),
+                HudLayout,
+                LowPowerResolution,
+            ],
+            Self::Immersion => &[QuestWeaponMotion, QuestHandThrow],
             Self::Controls => &[Settings(Self::KeyboardMouse), Settings(Self::Gamepad)],
             Self::KeyboardMouse => &[
                 MouseSensitivity,
@@ -269,6 +277,10 @@ impl PausePage {
                     Row::Settings(device),
                 )
             }
+            Self::Settings(SettingsPage::Immersion) => (
+                Self::Settings(SettingsPage::Vr),
+                Row::Settings(SettingsPage::Immersion),
+            ),
             Self::Settings(category) => (Self::Options, Row::Settings(category)),
             Self::HudLayout => (Self::Settings(SettingsPage::Vr), Row::HudLayout),
             Self::Cheats => (Self::Settings(SettingsPage::Game), Row::Cheats),

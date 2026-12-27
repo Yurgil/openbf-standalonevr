@@ -24,6 +24,12 @@ mod display;
 #[path = "windowed/events.rs"]
 mod events;
 #[cfg(any(target_os = "android", test))]
+#[path = "windowed/quest_grenade.rs"]
+mod quest_grenade;
+#[cfg(any(target_os = "android", test))]
+#[path = "windowed/quest_ordnance.rs"]
+mod quest_ordnance;
+#[cfg(any(target_os = "android", test))]
 #[path = "windowed/quest_presentation.rs"]
 mod quest_presentation;
 #[cfg(target_os = "android")]
@@ -385,6 +391,8 @@ struct App {
     walk: Option<(Box<WalkSim>, MeshHandle)>,
     /// Animated soldier models (per team) — `None` before a battle starts.
     soldier_vis: Option<game::soldier_vis::SoldierVisuals>,
+    #[cfg(target_os = "android")]
+    timer_font: Option<quest_ordnance::TimerFont>,
     /// The spawn screens' 3-D soldiers (card SSELB).
     spawn_preview: game::spawn_preview::Preview,
     /// The battle's vehicle models (card VDRAW) — empty before a battle.
@@ -729,6 +737,8 @@ impl App {
             gpu: None,
             walk: None,
             soldier_vis: None,
+            #[cfg(target_os = "android")]
+            timer_font: None,
             spawn_preview: Default::default(),
             vehicle_vis: Default::default(),
             deka_vis: Default::default(),

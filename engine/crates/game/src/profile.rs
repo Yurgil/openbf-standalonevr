@@ -243,6 +243,9 @@ pub struct Settings {
     /// Affects only solo Quest infantry using tracked guns in stereo.
     #[serde(default = "yes", skip_serializing_if = "is_enabled")]
     pub quest_weapon_motion: bool,
+    /// Take grenades from the belt and throw with the left controller.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quest_hand_throw: bool,
     /// Quest keeps a fixed, per-eye scale independently of the flat-view governor.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub low_power_resolution: bool,
@@ -410,6 +413,7 @@ impl Default for Settings {
             last_fullscreen: ui::menu::WindowMode::Borderless,
             quest_stereo: false,
             quest_weapon_motion: true,
+            quest_hand_throw: false,
             low_power_resolution: false,
             vr_hud_layout: Default::default(),
             keyboard_bindings: crate::kbm::Bindings::default(),
@@ -909,6 +913,7 @@ mod tests {
         let mut settings = Settings {
             quest_stereo: true,
             quest_weapon_motion: false,
+            quest_hand_throw: true,
             low_power_resolution: true,
             ..Default::default()
         };
@@ -1225,7 +1230,7 @@ mod tests {
         assert!(Settings::default().quest_weapon_motion);
         assert!(!ron::to_string(&Settings::default()).unwrap().contains("quest_weapon"));
         let old: Settings = ron::from_str("(assist_intensity: 0.5)").unwrap();
-        assert!(old.quest_weapon_motion && !old.quest_stereo);
+        assert!(old.quest_weapon_motion && !old.quest_stereo && !old.quest_hand_throw);
         // An older build could write extra tuning values alongside the switch.
         let mut settings: Settings = ron::from_str(
             "(quest_weapon_motion: false, quest_weapon_tuning: (80, 75, 95, 0), quest_weapon_spread: 60)",
@@ -1235,11 +1240,13 @@ mod tests {
             for enabled in [true, false] {
                 settings.quest_stereo = stereo;
                 settings.quest_weapon_motion = enabled;
+                settings.quest_hand_throw = !enabled;
                 settings.low_power_resolution = true;
                 settings.reset_graphics();
                 let saved = ron::to_string(&settings).unwrap();
                 let loaded: Settings = ron::from_str(&saved).unwrap();
                 assert_eq!(loaded.quest_weapon_motion, enabled);
+                assert_eq!(loaded.quest_hand_throw, !enabled);
                 assert_eq!(loaded.quest_stereo, stereo);
                 assert!(loaded.low_power_resolution);
             }

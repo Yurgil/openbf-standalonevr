@@ -43,7 +43,8 @@ this category sits alongside **Audio Options**, **Graphics Options** and
 | Switch | Default | Effect |
 |---|---|---|
 | Stereo View | Off | Turns on separate eye views and head tracking in battle. Menus stay flat. |
-| Immersive Weapons | On | Adds weight, recoil and spread for solo first-person infantry in stereo. Switch it off for direct tracking. |
+| Immersion → Weapon Recoil | On | Adds weight, recoil and spread for solo first-person infantry in stereo. Switch it off for direct tracking. |
+| Immersion → Hand Throw | Off | Pick a grenade up at the left hip and throw it with the left hand. |
 
 For tracked weapons, enable **Stereo View** and select **Graphics Options →
 Viewpoint → 1st Person**. With stereo enabled, **Low Power Resolution**
@@ -72,8 +73,29 @@ rifle burst with each grip and a launcher at the same target. Repeat with
 the rifle rolled 90° left and right. Check that the sight and the next
 shot follow the visible barrel, that the head stays independent and that
 switching guns, losing tracking and recentering clear the kick.
-Check both switches again after relaunching. Flat play, third person, LAN,
-vehicles, hand-thrown grenades and sabers keep their existing handling.
+Check the switches again after relaunching. Flat play, third person, LAN,
+vehicles and sabers keep their existing weapon controls.
+
+### Grenades and timed charges
+
+In solo first-person stereo, select a grenade and release the foregrip.
+With **Hand Throw** off, hold the left trigger and point the left controller.
+The arc shows up to three seconds of flight, ending at the first contact
+in the current scene. It does not predict bounces or movement of other units.
+Release within 0.35 seconds for the shortest throw. Power increases over the
+next second and stops at the weapon's speed limit.
+
+With **Hand Throw** on, press the left trigger near your left hip, lift
+the grenade, swing and release the trigger. Keep hold of the controller.
+A press away from the belt requires a new press at the belt. A pause,
+tracking loss or recenter cancels the throw. Test seated and standing.
+
+Time bombs retain their placement controls. In Quest flat and stereo views,
+the number above a nearby charge shows the remaining seconds, rounded up.
+It uses the BF2 gamefont_large atlas with a small shadow and no backplate.
+The model and font are already in the campaign pack. Check a live generator
+in Space Yavin, attach a charge, and watch the generator change as it takes
+damage. A remote detpack or proximity mine should have no number.
 
 ## Build a test APK
 
@@ -105,8 +127,8 @@ adb install -r android/app/build/outputs/apk/release/app-release.apk
 The APK uses the Gradle debug signing key for local tests. For an in-place
 upgrade of the beta, set `OPENBF_BETA_KEYSTORE` to the absolute path of its
 original Android debug keystore before building. The package is
-`org.openbf.quest`, version 0.4.15 (20). Keep the signing key outside Git.
-The previous public beta was 0.4.14 (19).
+`org.openbf.quest`, version 0.4.16 (21). Keep the signing key outside Git.
+The previous public beta was 0.4.15 (20).
 
 Check the shared paths headlessly with the following commands. On macOS
 the PCVR modules compile for unit tests only.

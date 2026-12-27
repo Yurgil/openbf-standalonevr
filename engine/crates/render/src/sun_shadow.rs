@@ -17,7 +17,8 @@ pub(crate) const RECEIVER_BIAS: f32 = 0.055;
 // OURS: nearby lit and shadowed floor patches in the supplied PC screenshot
 // had median display luma of about 185 and 125. measure: a locked-camera pair.
 const SHADOW_TRANSMITTANCE: f32 = 0.68;
-const FULL_SIZE: u32 = 4096;
+// Allocate only the depth texture needed on Quest, including mono transitions.
+const FULL_SIZE: u32 = if cfg!(target_os = "android") { 2048 } else { 4096 };
 // OURS: a split cell at most half the window each way draws a 2048 map over the same span
 // (3.1 cm texels): the same texels per screen pixel as one full-window view at 4096, for about
 // half the depth pass's cost per view. measure: littlemallard 4-view bench, PERF-3 note.
@@ -177,6 +178,7 @@ pub(crate) struct SunShadow {
     uniform: wgpu::Buffer,
     camera: wgpu::BindGroup,
     rigid: wgpu::RenderPipeline,
+    posed: wgpu::RenderPipeline,
     mask: wgpu::RenderPipeline,
     /// The receiver pipelines into a one-sample frame, and into the 4-sample
     /// world target of MSAA (built on first use, [`SunShadow::receivers`]).
@@ -251,7 +253,7 @@ impl SunShadow {
                     stencil: Default::default(),
                     bias: wgpu::DepthBiasState {
                         constant: 0,
-                        slope_scale: 1.5,
+                        slope_scale: if vs == "vs_posed" { 0.0 } else { 1.5 },
                         clamp: 0.0,
                     },
                 }),
@@ -265,6 +267,16 @@ impl SunShadow {
             &caster_layout(&[&camera_layout]),
             "vs_rigid",
             &rigid_buffers,
+            false,
+        );
+        let posed = caster(
+            &caster_layout(&[&camera_layout]),
+            "vs_posed",
+            &[wgpu::VertexBufferLayout {
+                array_stride: 12,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x3],
+            }],
             false,
         );
         let mask = caster(
@@ -314,6 +326,7 @@ impl SunShadow {
             uniform,
             camera,
             rigid,
+            posed,
             mask,
             receivers,
             receivers_ms: std::sync::OnceLock::new(),
@@ -479,6 +492,11 @@ impl SunShadow {
             );
             draw_calls += 1;
         }
+        if r.shadows.posed && !r.shadows.is_empty() {
+            pass.set_pipeline(&self.posed);
+            r.shadows.draw_posed_depth(&mut pass);
+            draw_calls += 1;
+        }
         draw_calls
     }
 
@@ -491,7 +509,7 @@ impl SunShadow {
         sampled_depth: &wgpu::TextureView,
         cell: bool,
     ) -> u32 {
-        let stencil = !r.shadows.is_empty();
+        let stencil = !r.shadows.posed && !r.shadows.is_empty();
         let samples = frame.sample_count();
         let kit = self.cascades.kit();
         // The HDR world's plain view holds display values already.

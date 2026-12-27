@@ -1100,3 +1100,190 @@ fn look_high_ao_darkens_lit_models_and_medium_is_exact_after() {
     }
     assert!(moved_any > 0, "AO darkens a Lit model");
 }
+
+#[test]
+#[ignore = "Metal, OPENBF_VISUAL_PACK and OPENBF_VISUAL_OUT"]
+fn quest_visual_maps_and_stereo() {
+    use render::{Aa, Camera, Look, StereoView};
+    let pack = std::env::var("OPENBF_VISUAL_PACK").unwrap();
+    let out = std::env::var("OPENBF_VISUAL_OUT").unwrap();
+    pak::select_archive(Path::new(&pack), &["assets_baked"]).unwrap();
+    let root = crate::assets::baked_root();
+    assert!(pak::mount(&root, "assets_baked"));
+    let mut r = Renderer::new_test_quest(384, 384).unwrap();
+    let stereo = |r: &mut Renderer, cam: Camera, draws: &[DrawCmd], clear| {
+        let eyes = [0, 1].map(|eye| StereoView { camera: cam, rect: [eye*384, 0, 384, 384] });
+        assert!(r.render_stereo_frame(&cam, &eyes, draws, &[], clear, None).unwrap());
+        let (pix,w,h) = r.capture_rgba().unwrap();
+        assert_eq!((w,h),(768,384));
+        pix
+    };
+    let triangle = r.add_mesh(&render::MeshData {
+        positions: &[[-20.0,-8.0,-5.0],[20.0,8.0,-5.0],[20.0,-20.0,-5.0]],
+        normals: &[[0.0,0.0,1.0];3], uvs: &[[0.0;2];3], colors: None,
+        indices: &[0,1,2,0,2,1],
+    }).unwrap();
+    let draws = [DrawCmd::flat(triangle,[1.0;4],Mat4::IDENTITY).with_light(render::LightPath::Unlit)];
+    let [off,on] = [Aa::Off,Aa::Fxaa].map(|aa| {
+        r.set_look(&Look { aa, ..Default::default() });
+        stereo(&mut r,Camera::default(),&draws,[0.02,0.02,0.1,1.0])
+    });
+    let mut edges = [0usize;2];
+    for (i,(a,b)) in off.chunks_exact(4).zip(on.chunks_exact(4)).enumerate() {
+        if a[0].abs_diff(b[0])>4 { edges[i%768/384]+=1; }
+    }
+    eprintln!("FXAA changed diagonal pixels left/right {edges:?}");
+    assert!(edges[0]>100 && edges[0]==edges[1]);
+    for map in ["cor1","spa1","hot1"] {
+        let scene = crate::assets::load_scene(&root.join(format!("bf2_{map}"))).unwrap();
+        let mut r = Renderer::new_test_quest(384,384).unwrap();
+        let look=Look{sun_shadows:true, ..Look::default()};
+        r.set_look(&look);
+        let mut gpu=upload_scene(&mut r,&scene).unwrap();
+        gpu.apply_look(&mut r,&look);
+        let capture=|r:&mut Renderer, cam:Camera, tag:&str| {
+            let pix=stereo(r,cam,&gpu.draws,gpu.clear);
+            let count=pix.chunks_exact(4).filter(|p|p[..3].iter().all(|v|*v>=250)).count();
+            eprintln!("{map} {tag} near-white {count} / 294912");
+            image::save_buffer(format!("{out}/{map}-{tag}.png"), &pix,768,384,image::ColorType::Rgba8).unwrap();
+            count
+        };
+        if map=="cor1" {
+            let cam = Camera {
+                position: Vec3::new(0.0, 9.0, -86.0),
+                pitch: 0.93,
+                fov_y: 1.9,
+                ..Default::default()
+            };
+            let pix = stereo(&mut r, cam, &gpu.draws, gpu.clear);
+            image::save_buffer(format!("{out}/cor1-after.png"), &pix, 768, 384, image::ColorType::Rgba8).unwrap();
+            let black = pix.chunks_exact(4).enumerate()
+                .filter(|(i,p)| (30..175).contains(&(i%384)) && (105..204).contains(&(i/768)) && p[..3]==[0;3])
+                .count();
+            eprintln!("Grand Hall pure black in affected ceiling region: {black}");
+            assert!(black < 50);
+        } else {
+            let s=scene.manifest.sun_flare.as_ref().unwrap();
+            let sun=render::SunFlare{distance:1800.0,display_gain:2.0,angle:s.angle,color:s.color,
+                size:s.size,flare_out_size:s.flare_out_size,num_flare_outs:s.num_flare_outs,
+                initial_alpha:s.initial_alpha,halo_rings:s.halo_rings,spike_color:s.spike_color,spike_size:s.spike_size};
+            let dir=sun.direction();
+            let cam=Camera{position:Vec3::new(0.0,if map=="spa1"{350.0}else{70.0},0.0),
+                yaw:(-dir.x).atan2(-dir.z),pitch:dir.y.asin(),fov_y:1.6,far:2000.0,..Default::default()};
+            let after=capture(&mut r,cam,"after");
+            r.set_sun_flare(Some(sun));
+            let before=capture(&mut r,cam,"before");
+            assert!(after*2<before);
+        }
+    }
+}
+
+#[test]
+#[ignore = "Metal, local campaign archive. Run as a separate test process"]
+fn quest_map_sun_sweep() {
+    use render::{Camera, Look, StereoView};
+    use std::io::Write;
+    let pack = std::env::var("OPENBF_VISUAL_PACK").unwrap();
+    let out = std::path::PathBuf::from(std::env::var("OPENBF_VISUAL_OUT").unwrap());
+    pak::select_archive(Path::new(&pack), &["assets_baked"]).unwrap();
+    let root = crate::assets::baked_root();
+    assert!(pak::mount(&root, "assets_baked"));
+    let mut maps = pak::read_dir(&root).unwrap();
+    maps.retain(|p| pak::exists(p.join("manifest.ron")));
+    maps.sort();
+    let mut results = std::fs::File::create(out.join("sweep.csv")).unwrap();
+    writeln!(results,"map,game,flare,pose,view,white,white_without_flare,light_gain_pixels,mean_gain").unwrap();
+    let mut tested = 0;
+    for path in maps {
+        let id = path.file_name().unwrap().to_str().unwrap();
+        if let Ok(filter) = std::env::var("OPENBF_SWEEP_MAP") {
+            if filter != id { continue; }
+        }
+        eprintln!("sweep {id}");
+        let scene = crate::assets::load_scene(&path).unwrap();
+        let m = &scene.manifest;
+        let flare = m.sun_flare.is_some();
+        let dir = if let Some(s) = &m.sun_flare {
+            let [a,b] = s.angle.map(f32::to_radians);
+            Vec3::new(a.sin()*b.cos(), -a.cos(), a.sin()*b.sin())
+        } else {
+            Vec3::from(m.lighting.sun_dir).normalize_or_zero() * -1.0
+        };
+        let mut r = Renderer::new_test_quest(384,384).unwrap();
+        let look = Look { sun_shadows:true, ..Look::default() };
+        r.set_look(&look);
+        let mut gpu = upload_scene(&mut r, &scene).unwrap();
+        gpu.apply_look(&mut r, &look);
+        let mut poses = Vec::new();
+        let height = if id.contains("spa") {350.0} else {70.0};
+        poses.push(Vec3::new(0.0, height, 0.0));
+        for p in &m.paths {
+            if !p.name.to_lowercase().contains("spawn") { continue; }
+            if let Some((pos, _)) = p.nodes.first() {
+                let eye = Vec3::from(*pos) + Vec3::Y * 1.6;
+                if poses.iter().all(|p| eye.distance(*p)>8.0) { poses.push(eye); }
+            }
+            if poses.len()==5 { break; }
+        }
+        if poses.len()==1 {
+            for instance in &m.instances {
+                let name = instance.name.to_lowercase();
+                if name.starts_with("cp") || name.contains("spawn") {
+                    poses.push(Vec3::from(instance.translation) + Vec3::Y*1.6);
+                    if poses.len()>=4 { break; }
+                }
+            }
+        }
+        let mut views = vec![];
+        for (p,position) in poses.iter().enumerate() {
+            let angles: &[f32] = if flare { &[0.0, -0.4, 0.4] } else { &[0.0,1.57,3.14,-1.57] };
+            for (v,delta) in angles.iter().enumerate() {
+                let cam = Camera { position:*position, yaw:(-dir.x).atan2(-dir.z)+delta,
+                    pitch:if v==0 || flare { dir.y.clamp(-1.,1.).asin() } else {0.0},
+                    fov_y:1.6, ..Default::default() };
+                views.push((p,v,cam));
+            }
+        }
+        let frame = |r: &mut Renderer, cam: Camera| {
+            let eyes = [0,1].map(|eye| StereoView {
+                camera: Camera { position: cam.position + cam.right()*(eye as f32-0.5)*0.064, ..cam },
+                rect:[eye*384,0,384,384],
+            });
+            assert!(r.render_stereo_frame(&cam,&eyes,&gpu.draws,&[],gpu.clear,None).unwrap());
+            r.capture_rgba().unwrap().0
+        };
+        let frames: Vec<_> = views.iter().map(|(_,_,cam)|frame(&mut r,*cam)).collect();
+        // Retain the same camera as the previous sweep for each comparison.
+        if let Ok(list) = std::env::var("OPENBF_SWEEP_COMPARE") {
+            for (pose, view, _) in &views {
+                if list.split(',').any(|k| k == format!("{id}/{pose}/{view}")) {
+                    let i = views.iter().position(|(p,v,_)| (p,v) == (pose,view)).unwrap();
+                    image::save_buffer(out.join(format!("{id}-matched.png")), &frames[i], 768, 384,
+                        image::ColorType::Rgba8).unwrap();
+                }
+            }
+        }
+        r.set_sun_flare(None);
+        let mut peak = None;
+        for ((p,v,cam),pixels) in views.iter().zip(&frames) {
+            let plain = if flare { frame(&mut r,*cam) } else { pixels.clone() };
+            let white = |x:&[u8]| x.chunks_exact(4).filter(|s| s[..3].iter().all(|&c| c>=250)).count();
+            let mut count = 0usize;
+            let mut total = 0u64;
+            for (a,b) in pixels.chunks_exact(4).zip(plain.chunks_exact(4)) {
+                let d = (0..3).map(|j|a[j].saturating_sub(b[j]) as u64).sum::<u64>();
+                total += d;
+                if d>=3*40 {count+=1;}
+            }
+            let w=white(pixels);
+            let base=white(&plain);
+            writeln!(results,"{id},{},{flare},{p},{v},{w},{base},{count},{:.3}",m.source_game,total as f64/(3.*294912.)).unwrap();
+            let score=if flare { w.saturating_sub(base)+count } else { w };
+            if peak.as_ref().is_none_or(|(a,_)|score>*a) { peak=Some((score,pixels)); }
+        }
+        image::save_buffer(out.join(format!("{id}.png")), peak.unwrap().1,768,384,image::ColorType::Rgba8).unwrap();
+        tested+=1;
+    }
+    eprintln!("checked {tested} maps");
+    assert!(tested>0);
+}

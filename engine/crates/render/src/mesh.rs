@@ -189,6 +189,7 @@ impl GpuMesh {
     pub(crate) fn with_skinned_indices(
         &self,
         device: &wgpu::Device,
+        source: SkinnedMeshHandle,
         indices: &[u32],
     ) -> Result<Self, RenderError> {
         let vertices = self.vertex_buffer.size() / std::mem::size_of::<SkinnedVertex>() as u64;
@@ -212,8 +213,13 @@ impl GpuMesh {
             index_count: indices.len() as u32,
             max_joint: self.max_joint,
             bounds: self.bounds,
-            shadow: self.shadow.as_ref().map(|mesh| mesh.with_indices(indices)),
-            shadow_source: self.shadow_source,
+            // The draw indices address the original GPU vertices. A welded or
+            // clustered shadow has a different vertex space and its own skin.
+            shadow: None,
+            shadow_source: match self.shadow_source {
+                ShadowSource::Own => ShadowSource::Proxy(source),
+                existing => existing,
+            },
         })
     }
 
@@ -557,5 +563,46 @@ mod tests {
             crate::world_wgsl::WORLD_WGSL.contains(&decl),
             "shader_base.wgsl's palette is not `{decl}`"
         );
+    }
+}
+
+
+#[cfg(test)]
+mod first_person_shadow_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires a GPU adapter"]
+    fn tracked_body_reuses_shadow_after_welding() {
+        let mut renderer = crate::Renderer::new_headless_stereo(64, 64).unwrap();
+        // Reproduce Hoth's vertex counts. The visible body still refers to
+        // vertex 1147 after UV seams have been welded to 170 shadow vertices.
+        const N: usize = 1148;
+        let positions: Vec<_> = (0..N)
+            .map(|i| [(i % 17) as f32, ((i % 170) / 17) as f32, 0.0])
+            .collect();
+        let visible = [1147, 1, 17];
+        let mesh = renderer.add_skinned_mesh(&SkinnedMeshData {
+            positions: &positions,
+            normals: &[[0.0, 0.0, 1.0]; N],
+            uvs: &[[0.0; 2]; N],
+            colors: None,
+            joints: &[[0; 4]; N],
+            weights: &[[1.0, 0.0, 0.0, 0.0]; N],
+            indices: &[0, 1, 17, 1147, 1, 17],
+        }).unwrap();
+        let src = &renderer.skinned_meshes[mesh.0 as usize];
+        assert_eq!(src.shadow.as_ref().unwrap().positions.len(), 170);
+        let body = renderer.add_skinned_mesh_indices(mesh, &visible).unwrap();
+        let variant = &renderer.skinned_meshes[body.0 as usize];
+        assert_eq!(variant.index_count, 3);
+        assert_eq!(variant.shadow_source, ShadowSource::Proxy(mesh));
+        assert!(variant.shadow.is_none());
+        let next = renderer.add_skinned_mesh_indices(body, &visible).unwrap();
+        assert_eq!(renderer.skinned_meshes[next.0 as usize].shadow_source, ShadowSource::Proxy(mesh));
+        assert!(renderer.add_skinned_mesh_indices(mesh, &[1148, 1, 17]).is_err());
+        renderer.set_skinned_shadow_proxy(mesh, None);
+        let hidden = renderer.add_skinned_mesh_indices(mesh, &visible).unwrap();
+        assert_eq!(renderer.skinned_meshes[hidden.0 as usize].shadow_source, ShadowSource::None);
     }
 }

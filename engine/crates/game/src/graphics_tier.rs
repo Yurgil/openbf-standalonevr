@@ -476,7 +476,7 @@ impl Overrides {
 
     pub fn of_settings(s: &crate::profile::Settings) -> Self {
         Self {
-            hard_shadows: s.hard_shadows,
+            hard_shadows: hard_shadows(s),
             scene_softness: s.scene_softness,
             terrain_lod: s.terrain_lod,
         }
@@ -502,7 +502,63 @@ pub fn look_for(s: &crate::profile::Settings, down: usize) -> Look {
         Some(t) => Overrides::of(t),
         None => Overrides::of_settings(s),
     };
-    table().look(tier, overrides, down)
+    let look = table().look(tier, overrides, down);
+    if cfg!(target_os = "android") {
+        quest_trial_look(look, hard_shadows(s))
+    } else {
+        look
+    }
+}
+
+// Start the Quest test build with shadows enabled. Allow in-session comparisons
+// in either menu without replacing the player's saved preference.
+#[cfg(target_os = "android")]
+static TRIAL_SHADOWS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
+pub fn hard_shadows(_settings: &crate::profile::Settings) -> bool {
+    #[cfg(target_os = "android")]
+    { TRIAL_SHADOWS.load(std::sync::atomic::Ordering::Relaxed) }
+    #[cfg(not(target_os = "android"))]
+    { _settings.hard_shadows }
+}
+
+pub fn toggle_hard_shadows(_settings: &mut crate::profile::Settings) {
+    #[cfg(target_os = "android")]
+    { TRIAL_SHADOWS.fetch_xor(true, std::sync::atomic::Ordering::Relaxed); }
+    #[cfg(not(target_os = "android"))]
+    { _settings.hard_shadows = !_settings.hard_shadows; }
+}
+
+fn quest_trial_look(look: Look, enabled: bool) -> Look {
+    Look {
+        soft_particles: true,
+        terrain_lod: true,
+        sun_shadows: enabled,
+        shadow_cascades: 1,
+        shadow_pcf: 1,
+        ..look
+    }
+}
+
+#[test]
+fn quest_trial_preserves_unrelated_settings() {
+    for tier in GraphicsTier::ALL {
+        let base = table().base(tier);
+        let trial = quest_trial_look(base, true);
+        assert!(!quest_trial_look(trial, false).sun_shadows);
+        assert!(trial.soft_particles && trial.terrain_lod);
+        assert!(trial.sun_shadows);
+        assert_eq!((trial.shadow_cascades, trial.shadow_pcf), (1, 1));
+        let restored = Look {
+            sun_shadows: base.sun_shadows,
+            shadow_cascades: base.shadow_cascades,
+            shadow_pcf: base.shadow_pcf,
+            soft_particles: base.soft_particles,
+            terrain_lod: base.terrain_lod,
+            ..trial
+        };
+        assert_eq!(restored, base);
+    }
 }
 
 /// Whether the profile's overrides differ from its tier's values: the

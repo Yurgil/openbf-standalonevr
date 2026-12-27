@@ -311,8 +311,7 @@ fn stereo_bloom_matches_the_copied_frame_in_each_eye() {
         yaw: std::f32::consts::PI,
         ..ahead
     };
-    // Match the direct stereo path. Desktop's default FXAA would filter the
-    // mono reference after bloom, making the pixel comparison meaningless.
+    // Compare the direct bloom paths with FXAA disabled on both renderers.
     let look = render::Look {
         aa: render::Aa::Off,
         ..Default::default()
@@ -326,6 +325,7 @@ fn stereo_bloom_matches_the_copied_frame_in_each_eye() {
     drop(mono);
 
     let mut stereo = Renderer::new_headless_stereo(S, S).unwrap();
+    stereo.set_look(&look);
     let draws = [glow(&mut stereo)];
     for lit in [0, 1] {
         let eyes = [0, 1].map(|eye| StereoView {
@@ -362,6 +362,7 @@ fn stereo_bloom_matches_the_copied_frame_in_each_eye() {
     });
     drop(mono);
     let mut odd = Renderer::new_headless_stereo(129, 131).unwrap();
+    odd.set_look(&look);
     let mut lamp = glow(&mut odd);
     lamp.model = Mat4::IDENTITY;
     let draws = [lamp];

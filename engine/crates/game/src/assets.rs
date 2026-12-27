@@ -1828,6 +1828,45 @@ pub fn scope_overlays_to_map(dir: &Path) {
     pak::set_level_scope(dir.file_name().and_then(|n| n.to_str()));
 }
 
+// One Grand Hall roof panel lacks COLOR_0 and multiplies by zero ambient.
+// Continue the neighbouring panel's lighting along the roof, matching its
+// cross-section in model space. Leave changed meshes and rebakes alone.
+fn repair_grand_hall_roof(meshes: &mut HashMap<String, CpuMesh>) {
+    use render::LightPath::{Prelit, VertexLit};
+    let [Some(roof), Some(next)] =
+        meshes.get_disjoint_mut(["cor1_bldg_grand_hall", "cor1_bldg_grand_hall_1"])
+    else {
+        return;
+    };
+    let panel = |mesh: &CpuMesh, path| {
+        mesh.submeshes.iter().enumerate().find_map(|(i, sub)| {
+            (sub.1 == 6 && sub.2.eq_ignore_ascii_case("cor1_bldg_wall_3")
+                && mesh.light_path(i) == path)
+                .then_some((i, sub.0 as usize))
+        })
+    };
+    let (Some((part, start)), Some((_, adjacent))) = (panel(roof, Prelit), panel(next, VertexLit))
+    else {
+        return;
+    };
+    let mut samples = [(0usize, [0u8; 4]); 6];
+    for (slot, &index) in samples.iter_mut().zip(&roof.indices[start..start + 6]) {
+        let i = index as usize;
+        let [x, y, _] = roof.positions[i];
+        let Some(j) = next.indices[adjacent..adjacent + 6].iter().map(|&v| v as usize).find(|&j| {
+            let [nx, ny, _] = next.positions[j];
+            (x - nx).abs() < 0.02 && (y - ny).abs() < 0.02
+        }) else {
+            return;
+        };
+        *slot = (i, next.colors[j]);
+    }
+    for (i, color) in samples {
+        roof.colors[i] = color;
+    }
+    roof.light[part] = VertexLit;
+}
+
 pub fn load_scene(dir: &Path) -> Result<Scene> {
     scope_overlays_to_map(dir);
     let manifest: Manifest =
@@ -1838,6 +1877,9 @@ pub fn load_scene(dir: &Path) -> Result<Scene> {
     for name in &manifest.models {
         let path = dir.join("models").join(format!("{name}.glb"));
         meshes.insert(name.clone(), load_glb(&path).with_context(|| name.clone())?);
+    }
+    if manifest.source_game == "bf2" && manifest.map == "cor1" {
+        repair_grand_hall_roof(&mut meshes);
     }
     let terrain = manifest
         .terrain_glb

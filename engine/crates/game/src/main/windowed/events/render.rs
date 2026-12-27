@@ -85,6 +85,8 @@ impl App {
             mut xr_frame,
             #[cfg(target_os = "android")]
             grips: quest_grips,
+            #[cfg(target_os = "android")]
+            tracking: quest_tracking,
             eyes,
             aim: stereo_aim_point,
             peripheral_size: peripheral_hud_size,
@@ -154,6 +156,32 @@ impl App {
                         })
                         .unwrap_or_default();
                     let mut particles = flashes;
+                    #[cfg(target_os = "android")]
+                    {
+                        use super::super::quest_ordnance;
+                        if let Some(font) = &self.timer_font {
+                            font.timers(&walk.sim, &camera, &mut particles);
+                        }
+                        if let Some((class, at, arc)) = self.quest_view.grenade.preview(&walk.sim) {
+                            if let Some(vis) = &self.soldier_vis {
+                                vis.tracked_grenade_draws(walk, class, at, &mut extra);
+                            }
+                            quest_ordnance::arc(arc, &camera, &mut particles);
+                        } else if self.profile.settings.quest_hand_throw
+                            && camera.forward().y < -0.25
+                        {
+                            if let (Some(vis), Some(tracking)) = (&self.soldier_vis, quest_tracking)
+                            {
+                                if let Some((class, at)) = self
+                                    .quest_view
+                                    .grenade
+                                    .holstered(&walk.sim, tracking.left_belt())
+                                {
+                                    vis.tracked_grenade_draws(walk, class, at, &mut extra);
+                                }
+                            }
+                        }
+                    }
                     if let Some(vis) = &self.soldier_vis {
                         particles.extend(vis.saber_draws(walk));
                         if let Some(view) = stereo_view {

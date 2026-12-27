@@ -1077,6 +1077,27 @@ fn atmosphere_texture(
     .map(|t| t.handle))
 }
 
+// The sun is added to both the bloom source and the finished eye. Bound
+// the additive layers at upload time. Do not change sky, fog or scene bloom.
+fn tune_sun_flare(game: &str, map: &str, mut sun: render::SunFlare) -> render::SunFlare {
+    if matches!(game, "bf1" | "bf2") {
+        // Preserve the previously tested BF2 Hoth and Space Yavin settings.
+        let gain = if game == "bf2" && matches!(map, "spa1" | "hoth" | "hot1") {
+            0.45
+        } else {
+            // Large stacked discs otherwise wash across nearby surfaces.
+            sun.flare_out_size = sun.flare_out_size.min(sun.size.max(10.0));
+            0.28
+        };
+        sun.display_gain = sun.display_gain.min(gain);
+        sun.num_flare_outs = sun.num_flare_outs.min(6);
+        sun.initial_alpha = sun.initial_alpha.min(24.0);
+        sun.spike_size = sun.spike_size.min(10.0);
+        sun.spike_color[3] = sun.spike_color[3].min(64.0);
+    }
+    sun
+}
+
 fn upload_atmosphere(
     r: &mut Renderer,
     scene: &Scene,
@@ -1120,19 +1141,23 @@ fn upload_atmosphere(
     }));
     let dust = super::dust::load(scene, |name| atmosphere_texture(r, scene, cache, name))?;
     r.set_dust(dust);
-    r.set_sun_flare(scene.manifest.sun_flare.as_ref().map(|s| render::SunFlare {
-        distance: (scene.manifest.lighting.far_scene_range.unwrap_or(2000.0) * 0.9).fmin(2000.0),
-        display_gain,
-        angle: s.angle,
-        color: s.color,
-        size: s.size,
-        flare_out_size: s.flare_out_size,
-        num_flare_outs: s.num_flare_outs,
-        initial_alpha: s.initial_alpha,
-        halo_rings: s.halo_rings,
-        spike_color: s.spike_color,
-        spike_size: s.spike_size,
-    }));
+    let sun_flare = scene.manifest.sun_flare.as_ref().map(|s| {
+        let sun = render::SunFlare {
+            distance: (scene.manifest.lighting.far_scene_range.unwrap_or(2000.0) * 0.9).fmin(2000.0),
+            display_gain,
+            angle: s.angle,
+            color: s.color,
+            size: s.size,
+            flare_out_size: s.flare_out_size,
+            num_flare_outs: s.num_flare_outs,
+            initial_alpha: s.initial_alpha,
+            halo_rings: s.halo_rings,
+            spike_color: s.spike_color,
+            spike_size: s.spike_size,
+        };
+        tune_sun_flare(&scene.manifest.source_game, &scene.manifest.map, sun)
+    });
+    r.set_sun_flare_blend(sun_flare, scene.manifest.source_game == "bf1");
     Ok(())
 }
 

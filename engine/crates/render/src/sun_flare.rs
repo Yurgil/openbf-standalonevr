@@ -39,7 +39,12 @@ pub(crate) struct State {
 }
 
 impl State {
-    fn new(device: &wgpu::Device, format: wgpu::TextureFormat, config: SunFlare) -> Self {
+    fn new(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        config: SunFlare,
+        screen: bool,
+    ) -> Self {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("sun flare layout"),
             entries: &[
@@ -73,6 +78,16 @@ impl State {
             dst_factor: wgpu::BlendFactor::One,
             operation: wgpu::BlendOperation::Add,
         };
+        // Screen blending adds only the fraction that still fits in SDR.
+        // Keep the linear HDR and bloom targets additive.
+        let color = if screen {
+            wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::OneMinusDst,
+                ..add
+            }
+        } else {
+            add
+        };
         let desc = crate::pipelines::PipelineDesc {
             label: "sun flare pipeline",
             layout: &pipeline_layout,
@@ -80,7 +95,7 @@ impl State {
             fs: "fs_main",
             buffers: &[geometry::Vertex::layout()],
             blend: Some(wgpu::BlendState {
-                color: add,
+                color,
                 alpha: add,
             }),
             depth_write: false,
@@ -89,6 +104,7 @@ impl State {
         let pipeline = desc.build(device, &shader, format.remove_srgb_suffix());
         let gather = crate::pipelines::PipelineDesc {
             fs: "fs_bloom",
+            blend: Some(wgpu::BlendState { color: add, alpha: add }),
             ..desc
         }
         .build(device, &shader, wgpu::TextureFormat::Rgba16Float);
@@ -144,9 +160,14 @@ impl State {
 
 impl Renderer {
     pub fn set_sun_flare(&mut self, config: Option<SunFlare>) {
+        self.set_sun_flare_blend(config, false);
+    }
+
+    /// Screen blending preserves cloud detail on bright SDR skies.
+    pub fn set_sun_flare_blend(&mut self, config: Option<SunFlare>, screen: bool) {
         // None where the pass cannot load the scene depth (OpenGL).
         let config = config.filter(|_| self.depth_load_ok);
-        self.sun_flare = config.map(|c| State::new(&self.device, self.format, c));
+        self.sun_flare = config.map(|c| State::new(&self.device, self.format, c, screen));
     }
 
     #[allow(clippy::too_many_arguments)]

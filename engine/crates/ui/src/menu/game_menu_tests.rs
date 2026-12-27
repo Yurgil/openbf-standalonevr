@@ -357,7 +357,23 @@ fn the_game_menu_rows_take_the_mouse() {
         ..quest
     };
     assert_eq!(click_label(&vr, "Stereo View"), vec![MenuAction::SetQuestStereo(true)]);
-    assert_eq!(click_label(&vr, "Immersive Weapons"), vec![MenuAction::SetQuestWeaponMotion(false)]);
+    let page = PausePage::Settings(SettingsPage::Immersion);
+    assert_eq!(
+        click_label(&vr, "Immersion"),
+        vec![MenuAction::OpenPage(page)]
+    );
+    let immersion = MenuModel {
+        page: Some(page),
+        ..vr
+    };
+    assert_eq!(
+        click_label(&immersion, "Weapon Recoil"),
+        vec![MenuAction::SetQuestWeaponMotion(false)]
+    );
+    assert_eq!(
+        click_label(&immersion, "Hand Throw"),
+        vec![MenuAction::SetQuestHandThrow(true)]
+    );
     let asked = MenuModel {
         popup: Some(Popup::Quit),
         ..ground()

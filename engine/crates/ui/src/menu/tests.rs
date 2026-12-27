@@ -974,7 +974,11 @@ fn quest_vr_rows_are_together_and_never_duplicated_in_graphics() {
                 in_shell: shell.then(|| SettingsPage::Vr.title().to_owned()),
                 ..Default::default()
             };
-            let mut expected = vec![Row::PageBack, Row::QuestStereo, Row::QuestWeaponMotion];
+            let mut expected = vec![
+                Row::PageBack,
+                Row::QuestStereo,
+                Row::Settings(SettingsPage::Immersion),
+            ];
             if !shell {
                 expected.push(Row::HudLayout);
                 assert_eq!(press(&m, Row::HudLayout), Some(MenuAction::OpenPage(PausePage::HudLayout)));
@@ -987,7 +991,7 @@ fn quest_vr_rows_are_together_and_never_duplicated_in_graphics() {
                 assert_eq!(row_locked(&m, Row::LowPowerResolution), None);
             }
             assert_eq!(rows(&m), expected);
-            assert_eq!(row_text(&m, Row::QuestWeaponMotion), ("Immersive Weapons".into(), Some("On".into())));
+            assert_eq!(PausePage::Settings(SettingsPage::Immersion).parent_selection(true), Some((vr, 2)));
             assert_eq!(row_text(&m, Row::QuestStereo).1.as_deref(), Some(on_off(stereo)));
             m.page = Some(PausePage::Settings(SettingsPage::Graphics));
             let graphics = rows(&m);
@@ -1157,10 +1161,14 @@ fn quest_vr_options_open_from_options_and_return_to_the_same_row() {
 #[test]
 fn solo_quest_weapon_motion_has_an_independent_vr_options_toggle() {
     let mut model = MenuModel {
-        page: Some(PausePage::Settings(SettingsPage::Vr)),
+        page: Some(PausePage::Settings(SettingsPage::Immersion)),
         quest_stereo: Some(true),
         ..Default::default()
     };
+    assert_eq!(
+        press(&model, Row::QuestHandThrow),
+        Some(MenuAction::SetQuestHandThrow(true))
+    );
     let row = Row::QuestWeaponMotion;
     let index = rows(&model).iter().position(|&r| r == row).unwrap();
     assert_eq!(step(&model, index, true), vec![MenuAction::SetQuestWeaponMotion(true)]);

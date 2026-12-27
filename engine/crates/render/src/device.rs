@@ -620,14 +620,15 @@ impl Renderer {
         Ok(SkinnedMeshHandle(self.skinned_meshes.len() as u32 - 1))
     }
 
-    /// Reuse a skinned mesh's vertex buffer with a different triangle list.
+    /// Reuse a skinned mesh's vertex buffer and full shadow with a different
+    /// visible triangle list. First-person bodies hide the head only from the camera.
     pub fn add_skinned_mesh_indices(
         &mut self,
         mesh: SkinnedMeshHandle,
         indices: &[u32],
     ) -> Result<SkinnedMeshHandle, RenderError> {
         let source = &self.skinned_meshes[mesh.0 as usize];
-        let variant = source.with_skinned_indices(&self.device, indices)?;
+        let variant = source.with_skinned_indices(&self.device, mesh, indices)?;
         self.skinned_meshes.push(variant);
         Ok(SkinnedMeshHandle(self.skinned_meshes.len() as u32 - 1))
     }

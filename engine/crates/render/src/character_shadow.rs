@@ -172,12 +172,6 @@ fn build_geometry(
 }
 
 impl VolumeMesh {
-    pub(crate) fn with_indices(&self, indices: &[u32]) -> Self {
-        let mut mesh = Self::new(&self.positions, indices);
-        mesh.skin.clone_from(&self.skin);
-        mesh
-    }
-
     fn from_parts(
         positions: Vec<[f32; 3]>,
         source_vertices: Vec<u32>,
@@ -274,6 +268,7 @@ impl Scratch {
         world_palette: &[Mat4],
         sun: Vec3,
         frustum: &Frustum,
+        mapped: bool,
         out: &mut Vec<[f32; 3]>,
     ) {
         if mesh.faces.is_empty() {
@@ -321,6 +316,14 @@ impl Scratch {
             return;
         }
 
+        // The depth pass needs the posed surfaces only, without extruded caps or sides.
+        if mapped {
+            out.reserve(mesh.faces.len() * 3);
+            for &face in &mesh.faces {
+                out.extend(face.map(|i| self.points[i as usize].to_array()));
+            }
+            return;
+        }
         self.facing.clear();
         self.facing.reserve(mesh.faces.len());
         let mut tri =
@@ -433,6 +436,7 @@ impl Renderer {
         draws: &[DrawCmd],
         skinned: &[SkinnedDrawCmd],
     ) {
+        let mapped = self.shadows.posed;
         let range_sq = CASTER_RANGE * CASTER_RANGE;
         let extrusion = sun * LENGTH;
         let nearby = |model: Mat4| eye.distance_squared(model.w_axis.truncate()) < range_sq;
@@ -447,7 +451,7 @@ impl Renderer {
                 if !frustum.intersects_aabb(swept_lo, swept_hi) {
                     continue;
                 }
-                scratch.append(mesh, d.model, &[], sun, frustum, volumes);
+                scratch.append(mesh, d.model, &[], sun, frustum, mapped, volumes);
             }
         }
         if !self.frame_ab.skips("soldiers") {
@@ -480,7 +484,7 @@ impl Renderer {
                     }
                     // Take world_palette temporarily so `scratch.append` can borrow `scratch`.
                     let wp = std::mem::take(&mut scratch.world_palette);
-                    scratch.append(mesh, d.model, &wp, sun, frustum, volumes);
+                    scratch.append(mesh, d.model, &wp, sun, frustum, mapped, volumes);
                     scratch.world_palette = wp;
                 }
             }

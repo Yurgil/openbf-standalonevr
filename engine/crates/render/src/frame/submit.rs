@@ -241,12 +241,26 @@ impl Renderer {
         let scene_camera = camera.reaching(self.far_range);
         let view_proj = projection.view_projection(&scene_camera, aspect);
         let frustum = frustum::Frustum::from_view_proj(&view_proj);
-        if let Some(sun) = sun_direction.filter(|_| use_sun_shadow) {
+        // Quest presents the spawn screen and flat mode as a single view.
+        // Keep their caster representation identical to the following stereo pair.
+        let mapped = cfg!(target_os = "android")
+            && use_sun_shadow
+            && slot.is_none()
+            && self.look.shadow_cascades == 1
+            && self.look.shadow_pcf == 1;
+        let shared = eye_output.as_ref().filter(|_| mapped);
+        self.shadows.posed = mapped;
+        let shadow_eye = shared.map_or(camera.position, |e| e.shadow_center);
+        let reuse_map = shared.is_some_and(|e| e.index == 1);
+        if let Some(sun) = sun_direction.filter(|_| use_sun_shadow && !reuse_map) {
+            // Culling against one eye would drop casters visible only to the other.
+            let light_bounds = self.sun_shadow.as_ref().filter(|_| mapped)
+                .map(|s| frustum::Frustum::from_view_proj(&s.light_clip(shadow_eye, sun, shadow_cell)));
             self.prepare_character_shadows(
-                camera.position,
+                shadow_eye,
                 sun,
                 view_proj,
-                &frustum,
+                light_bounds.as_ref().unwrap_or(&frustum),
                 draws,
                 skinned,
             );
@@ -413,10 +427,10 @@ impl Renderer {
             .as_ref()
             .zip(sun_direction)
             .map(|(shadow, sun)| {
-                let light_clip = shadow.light_clip(eye, sun, shadow_cell);
+                let light_clip = shadow.light_clip(shadow_eye, sun, shadow_cell);
                 shadow.prepare(self, light_clip, view_proj, eye, globals.material_time);
                 frustum::Frustum::from_view_proj(&light_clip)
-            });
+            }).filter(|_| !reuse_map);
         let far_begin = self.lighting.far_fade.map(|f| f.begin);
         let mut keep = Vec::with_capacity(draws.len());
         let mut sorts: Vec<DrawSort> = Vec::with_capacity(draws.len());
@@ -478,8 +492,15 @@ impl Renderer {
             draws,
             &sorts,
         );
-        let shadow_before = (use_sun_shadow
-            && (!shadow_casters.is_empty() || far.on() || !self.shadows.is_empty()))
+        let mut has_casters = !shadow_casters.is_empty() || far.on() || !self.shadows.is_empty();
+        if let Some(e) = shared {
+            if reuse_map {
+                has_casters = e.shared_map_ready.get();
+            } else {
+                e.shared_map_ready.set(has_casters);
+            }
+        }
+        let shadow_before = (use_sun_shadow && has_casters)
         .then(|| {
             // Keep rigid character parts (held weapons and live cloth) with
             // the skinned body, out of the scenery's shadow composite.
@@ -1038,7 +1059,7 @@ impl Renderer {
         let ao = self.ao();
         let ao_on = crate::ssao::begin(fields!(self), ao, slot.map(|s| s.rect), [width, height]);
         let sun_pass = self.sun_shadow.as_ref().filter(|_| shadow_before.is_some());
-        if let Some(shadow) = sun_pass {
+        if let Some(shadow) = sun_pass.filter(|_| !reuse_map) {
             draw_calls += shadow.draw_casters(
                 self,
                 &mut encoder,
@@ -1057,9 +1078,9 @@ impl Renderer {
         }
         // A scaled world draws in its own target, frame and depth, until the
         // upscale below; so does any world under FXAA (`world_scale.rs`).
-        // Quest renders into the eye target at native scale by default. A
-        // second full-eye target and FXAA pass would undo the direct bloom path.
-        let fxaa = stereo_eye.is_none() && self.aa() == crate::Aa::Fxaa && !ab.skips("fxaa");
+        // Resolve each eye before the HUD and atlas copy. At native scale
+        // world_target below uses the alternate image to avoid self-sampling.
+        let fxaa = self.aa() == crate::Aa::Fxaa && !ab.skips("fxaa");
         // The map pass's own set under MSAA (`msaa.rs`) or point lights
         // per pixel (`pixel_lights.rs`), taken out of the map meanwhile.
         let mut map_key = self.map_key();

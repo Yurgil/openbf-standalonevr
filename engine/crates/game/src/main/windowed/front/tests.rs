@@ -46,6 +46,7 @@ fn quest_settings_persist_from_shell_to_pause_and_back() {
     for action in [
         MenuAction::SetQuestStereo(true),
         MenuAction::SetQuestWeaponMotion(false),
+        MenuAction::SetQuestHandThrow(true),
         MenuAction::ClosePage,
     ] {
         app.apply_shell_setting(&mut front, action);
@@ -53,12 +54,14 @@ fn quest_settings_persist_from_shell_to_pause_and_back() {
     assert!(front.settings.is_none());
     assert_eq!(front.menus.page, ui::shell_ps2::Page::Options);
     let mut saved = store.select(id).unwrap();
+    assert!(saved.settings.quest_hand_throw);
     assert!(saved.settings.quest_stereo && !saved.settings.quest_weapon_motion);
 
     let walk = game::walk::WalkSim::new(7, glam::Vec3::ZERO, None);
     let mut session = ui::shell::SessionOptions::default();
     for action in [
         MenuAction::SetQuestWeaponMotion(true),
+        MenuAction::SetQuestHandThrow(false),
         MenuAction::ToggleLowPowerResolution,
         MenuAction::ResetGraphics,
     ] {
@@ -66,7 +69,7 @@ fn quest_settings_persist_from_shell_to_pause_and_back() {
     }
     let restored = store.select(id).unwrap().settings;
     assert!(restored.quest_stereo && restored.low_power_resolution);
-    assert!(restored.quest_weapon_motion);
+    assert!(restored.quest_weapon_motion && !restored.quest_hand_throw);
     menu_actions::persist_host(&mut saved, &mut session, MenuAction::SetQuestStereo(false), &walk);
     let restored = store.select(id).unwrap().settings;
     assert!(!restored.quest_stereo && restored.quest_weapon_motion);

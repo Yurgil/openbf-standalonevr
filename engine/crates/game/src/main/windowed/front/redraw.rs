@@ -345,13 +345,14 @@ impl App {
                     self.renderer.as_ref(),
                 ),
                 terrain_lod: settings.terrain_lod,
-                hard_shadows: settings.hard_shadows,
+                hard_shadows: game::graphics_tier::hard_shadows(settings),
                 scene_softness: settings.scene_softness,
                 auto_quality: settings.auto_quality,
                 window_mode: self.shown_window_mode(),
                 exclusive_fullscreen: self.display.exclusive,
                 quest_stereo: cfg!(target_os = "android").then_some(settings.quest_stereo),
                 quest_weapon_motion: settings.quest_weapon_motion,
+                quest_hand_throw: settings.quest_hand_throw,
                 low_power_resolution: settings.low_power_resolution,
                 input_icons_label: settings.input_icons.label(),
                 icons,
@@ -452,11 +453,12 @@ impl App {
                             &self.profile.settings,
                             self.renderer.as_ref(),
                         ),
-                        hard_shadows: self.profile.settings.hard_shadows,
+                        hard_shadows: game::graphics_tier::hard_shadows(&self.profile.settings),
                         auto_quality: self.profile.settings.auto_quality,
                         quest_stereo: cfg!(target_os = "android")
                             .then_some(self.profile.settings.quest_stereo),
                         quest_weapon_motion: self.profile.settings.quest_weapon_motion,
+                        quest_hand_throw: self.profile.settings.quest_hand_throw,
                         low_power_resolution: self.profile.settings.low_power_resolution,
                         split: model.split.map(|_| {
                             super::menu_actions::split_menu(
@@ -1246,6 +1248,7 @@ impl App {
             MenuAction::SetAutoQuality(on) => s.auto_quality = on,
             MenuAction::SetQuestStereo(on) => s.quest_stereo = on,
             MenuAction::SetQuestWeaponMotion(on) => s.quest_weapon_motion = on,
+            MenuAction::SetQuestHandThrow(on) => s.quest_hand_throw = on,
             MenuAction::ToggleLowPowerResolution => s.low_power_resolution = !s.low_power_resolution,
             MenuAction::SetWindowMode(mode) => {
                 self.set_window_mode(mode);
@@ -1290,7 +1293,7 @@ impl App {
             }
             MenuAction::ToggleFlightControls => s.flight_controls = s.flight_controls.toggled(),
             MenuAction::ToggleTerrainLod => s.terrain_lod = !s.terrain_lod,
-            MenuAction::ToggleHardShadows => s.hard_shadows = !s.hard_shadows,
+            MenuAction::ToggleHardShadows => game::graphics_tier::toggle_hard_shadows(s),
             MenuAction::ToggleSceneSoftness => s.scene_softness = !s.scene_softness,
             MenuAction::ToggleInvertY => s.invert_y = !s.invert_y,
             MenuAction::SetGraphicsTier(i) => {

@@ -198,6 +198,7 @@ pub struct MenuModel {
     /// Present on Quest, even in flat mode. Enables the VR Options category.
     pub quest_stereo: Option<bool>,
     pub quest_weapon_motion: bool,
+    pub quest_hand_throw: bool,
     pub low_power_resolution: bool,
     /// The Button prompts row's value and the footer's names.
     pub input_icons_label: &'static str,
@@ -362,6 +363,7 @@ pub enum MenuAction {
     SetWindowMode(WindowMode),
     SetQuestStereo(bool),
     SetQuestWeaponMotion(bool),
+    SetQuestHandThrow(bool),
     ToggleLowPowerResolution,
     /// The Button prompts row, a step on (+1) or back (-1) through its choices.
     CycleInputIcons(i32),
@@ -502,6 +504,7 @@ pub enum Row {
     WindowMode,
     QuestStereo,
     QuestWeaponMotion,
+    QuestHandThrow,
     LowPowerResolution,
     HudLayout,
     ResetGraphics,
@@ -627,7 +630,9 @@ pub fn rows(m: &MenuModel) -> Vec<Row> {
         Some(PausePage::Settings(page)) => std::iter::once(Row::PageBack)
             .chain(page.rows().iter().copied().filter(|row| match row {
                 Row::WindowMode | Row::TerrainLod => m.quest_stereo.is_none(),
-                Row::QuestStereo | Row::QuestWeaponMotion => m.quest_stereo.is_some(),
+                Row::QuestStereo | Row::QuestWeaponMotion | Row::QuestHandThrow => {
+                    m.quest_stereo.is_some()
+                }
                 Row::HudLayout => m.quest_stereo.is_some() && m.in_shell.is_none(),
                 Row::LowPowerResolution => m.quest_stereo == Some(true),
                 _ => true,
@@ -685,6 +690,8 @@ pub fn press(m: &MenuModel, row: Row) -> Option<MenuAction> {
         Row::HardShadows => MenuAction::ToggleHardShadows,
         Row::LowPowerResolution => MenuAction::ToggleLowPowerResolution,
         Row::QuestStereo => MenuAction::SetQuestStereo(!m.quest_stereo?),
+        Row::QuestHandThrow if m.quest_stereo.is_some() =>
+            MenuAction::SetQuestHandThrow(!m.quest_hand_throw),
         Row::QuestWeaponMotion if m.quest_stereo.is_some() =>
             MenuAction::SetQuestWeaponMotion(!m.quest_weapon_motion),
         Row::PlayerName if row_locked(m, row).is_none() => MenuAction::EditPlayerName,
@@ -818,6 +825,11 @@ fn own_row_help(m: &MenuModel, row: Row) -> Option<String> {
             m.exclusive_fullscreen,
             cfg!(target_os = "macos"),
         )),
+        Row::QuestHandThrow => Some(if m.quest_hand_throw {
+            "Hold the left trigger at your left hip. Swing and release to throw."
+        } else {
+            "Hold the left trigger to aim the arc. Release early for a short throw."
+        }.into()),
         Row::QuestWeaponMotion => Some(
             "Adds weight, recoil and spread to guns in solo first-person stereo.".into(),
         ),
@@ -946,10 +958,11 @@ pub fn row_scope(row: Row) -> Option<RowScope> {
         | Row::HudLayout
         | Row::LowPowerResolution
         | Row::QuestStereo
-        | Row::QuestWeaponMotion => Host,
+        | Row::QuestWeaponMotion
+        | Row::QuestHandThrow => Host,
         Row::Settings(SettingsPage::Game)
         | Row::Settings(SettingsPage::Audio)
-        | Row::Settings(SettingsPage::Graphics | SettingsPage::Vr)
+        | Row::Settings(SettingsPage::Graphics | SettingsPage::Vr | SettingsPage::Immersion)
         | Row::ClassPicker
         | Row::ClassBack
         | Row::ClassChoice(_)
@@ -1003,6 +1016,7 @@ pub fn action_scope(a: MenuAction) -> Option<RowScope> {
         | MenuAction::ToggleLowPowerResolution
         | MenuAction::SetQuestStereo(_)
         | MenuAction::SetQuestWeaponMotion(_)
+        | MenuAction::SetQuestHandThrow(_)
         | MenuAction::SetAutoQuality(_)
         | MenuAction::SetWindowMode(_) => Host,
         MenuAction::OpenClassPicker
@@ -1070,6 +1084,7 @@ pub(crate) fn is_value_row(row: Row) -> bool {
             | Row::LowPowerResolution
             | Row::QuestStereo
             | Row::QuestWeaponMotion
+            | Row::QuestHandThrow
             | Row::Viewpoint
             | Row::GraphicsQuality
             | Row::Rumble
@@ -1257,7 +1272,7 @@ fn navigate_steps(m: &MenuModel, input: MenuInput, step: StepSize) -> (usize, Ve
             }
         }
         Row::LowPowerResolution if single && adjust => actions.push(MenuAction::ToggleLowPowerResolution),
-        row @ (Row::QuestStereo | Row::QuestWeaponMotion) if single && adjust => {
+        row @ (Row::QuestStereo | Row::QuestWeaponMotion | Row::QuestHandThrow) if single && adjust => {
             if let Some(action) = press(m, row) {
                 actions.push(action);
             }
@@ -1758,7 +1773,8 @@ pub(crate) fn row_text(m: &MenuModel, row: Row) -> (String, Option<String>) {
         ),
         Row::AutoQuality => ("Automatic Quality".into(), on_off(m.auto_quality)),
         Row::WindowMode => ("Display Mode".into(), Some(m.window_mode.label().into())),
-        Row::QuestWeaponMotion => ("Immersive Weapons".into(), on_off(m.quest_weapon_motion)),
+        Row::QuestWeaponMotion => ("Weapon Recoil".into(), on_off(m.quest_weapon_motion)),
+        Row::QuestHandThrow => ("Hand Throw".into(), on_off(m.quest_hand_throw)),
         Row::LowPowerResolution => ("Low Power Resolution".into(), on_off(m.low_power_resolution)),
         Row::QuestStereo => ("Stereo View".into(), on_off(m.quest_stereo == Some(true))),
         Row::NetworkMeter => ("Network Meter".into(), on_off(m.network_meter)),
@@ -2014,7 +2030,7 @@ pub fn draw_menu(ctx: &egui::Context, m: &MenuModel) -> Vec<MenuAction> {
                     }
                     let rows = rows(m);
                     let has_help = rows.iter().any(|r| {
-                        matches!(r, Row::Reinforcements | Row::InputIcons | Row::PadLookSensitivity | Row::FlightControls | Row::Rumble | Row::AutoQuality | Row::WindowMode | Row::GraphicsQuality | Row::QuestStereo | Row::QuestWeaponMotion)
+                        matches!(r, Row::Reinforcements | Row::InputIcons | Row::PadLookSensitivity | Row::FlightControls | Row::Rumble | Row::AutoQuality | Row::WindowMode | Row::GraphicsQuality | Row::QuestStereo | Row::QuestWeaponMotion | Row::QuestHandThrow)
                             || (*r == Row::LowPowerResolution && m.quest_stereo == Some(true))
                             || row_locked(m, *r).is_some()
                     });

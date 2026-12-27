@@ -1259,6 +1259,29 @@ impl DamageEffect {
     }
 }
 
+// The baked BF2 shield generators store all the health bands first,
+// then the same number of effect/scale pairs in band order. Reusing
+// the empty slot here would leave only the last, near-death effect.
+fn grouped_building_effects(rows: &[(Scope, u32, &str)]) -> bool {
+    let (start, effect) = (h("DamageStartPercent"), h("DamageEffect"));
+    let mut starts = 0;
+    let mut effects = 0;
+    for &(scope, key, _) in rows {
+        if scope != Scope::Body {
+            continue;
+        }
+        if key == start {
+            if effects != 0 {
+                return false;
+            }
+            starts += 1;
+        } else if key == effect {
+            effects += 1;
+        }
+    }
+    (2..=MAX_DAMAGE_EFFECTS).contains(&starts) && starts == effects
+}
+
 /// `class`'s damage-effect slots, in slot order. The setter's slot pointer
 /// (DAT_00517a68): `DamageStartPercent` takes the first slot whose effect is
 /// still unset — a Start with no Effect is overwritten by the next — and
@@ -1281,13 +1304,21 @@ pub fn damage_effects(db: &ClassDb, class: &str) -> Vec<DamageEffect> {
         .is_some_and(|base| FLYER_BASES.contains(&base));
     for def in db.chain(class).into_iter().rev() {
         let mut own: Vec<Option<usize>> = Vec::new();
-        for (scope, k, v) in scoped(def) {
+        let rows = scoped(def);
+        let grouped =
+            crate::stations::is_destructible_building(&def.base) && grouped_building_effects(&rows);
+        let mut effect_index = 0;
+        for (scope, k, v) in rows {
             if scope != Scope::Body && !portable && !flyer {
                 continue;
             }
             if k == h("DamageStartPercent") {
                 own.push(None);
-                cur = slots.iter().position(|s| s.effect.is_empty());
+                cur = if grouped {
+                    None
+                } else {
+                    slots.iter().position(|s| s.effect.is_empty())
+                };
                 if cur.is_none() && slots.len() < MAX_DAMAGE_EFFECTS {
                     slots.push(DamageEffect {
                         start: 0.0,
@@ -1307,6 +1338,10 @@ pub fn damage_effects(db: &ClassDb, class: &str) -> Vec<DamageEffect> {
                     *o = cur;
                 }
                 continue;
+            }
+            if grouped && k == h("DamageEffect") {
+                cur = own.get(effect_index).copied().flatten();
+                effect_index += 1;
             }
             if let Some(s) = cur.map(|i| &mut slots[i]) {
                 set_damage_row(s, k, v);

@@ -332,7 +332,7 @@ impl App {
             let hands = quest_input.map(|_| {
                 hand_samples.map(|[grip, aim]| grip.tracked != 0 && aim.tracked != 0)
             });
-            let (pad, enabled) = self.quest_view.infantry_pad(
+            let (mut pad, enabled) = self.quest_view.infantry_pad(
                 pad,
                 hands,
                 quest_input.map_or([false; 2], |(_, routed)| routed),
@@ -343,9 +343,17 @@ impl App {
                 input.trigger_enabled = enabled;
                 input
             });
-            let enabled = self.profile.settings.quest_weapon_motion && self.netplay.is_none()
+            let active = self.netplay.is_none()
                 && !split_on && walk.local_count() == 1 && self.touch_armed
                 && !self.autopilot && !self.loading_pad_blocked && !battle_frozen && !popup_up;
+            self.quest_view.grenade.sample(
+                &walk.sim,
+                &mut pad,
+                dt,
+                quest.tracking.filter(|_| active).map(|t| t.left_belt()),
+                self.profile.settings.quest_hand_throw,
+            );
+            let enabled = active && self.profile.settings.quest_weapon_motion;
             let accum = walk.accum();
             self.quest_view.weapon_motion.begin_frame(&mut walk.sim, accum, dt, enabled);
             pad
@@ -406,12 +414,13 @@ impl App {
                     self.renderer.as_ref(),
                 ),
                 terrain_lod: self.profile.settings.terrain_lod,
-                hard_shadows: self.profile.settings.hard_shadows,
+                hard_shadows: game::graphics_tier::hard_shadows(&self.profile.settings),
                 scene_softness: self.profile.settings.scene_softness,
                 auto_quality: self.profile.settings.auto_quality,
                 window_mode: self.display.shown(self.profile.settings.window_mode),
                 exclusive_fullscreen: self.display.exclusive,
                 quest_weapon_motion: self.profile.settings.quest_weapon_motion,
+                quest_hand_throw: self.profile.settings.quest_hand_throw,
                 low_power_resolution: self.profile.settings.low_power_resolution,
                 quest_stereo: cfg!(target_os = "android")
                     .then_some(self.profile.settings.quest_stereo),
@@ -732,11 +741,12 @@ impl App {
                         self.renderer.as_ref(),
                     ),
                     terrain_lod: self.profile.settings.terrain_lod,
-                    hard_shadows: self.profile.settings.hard_shadows,
+                    hard_shadows: game::graphics_tier::hard_shadows(&self.profile.settings),
                     scene_softness: self.profile.settings.scene_softness,
                     auto_quality: self.profile.settings.auto_quality,
                     window_mode: self.display.shown(self.profile.settings.window_mode),
                     quest_weapon_motion: self.profile.settings.quest_weapon_motion,
+                    quest_hand_throw: self.profile.settings.quest_hand_throw,
                     low_power_resolution: self.profile.settings.low_power_resolution,
                     quest_stereo: cfg!(target_os = "android")
                         .then_some(self.profile.settings.quest_stereo),

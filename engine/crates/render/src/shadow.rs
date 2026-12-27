@@ -279,6 +279,8 @@ impl ShadowBuild<'_> {
 }
 
 pub(crate) struct ShadowState {
+    /// The vertex buffer contains unextruded, posed depth casters for the current stereo pair.
+    pub(crate) posed: bool,
     vertices: Vec<[f32; 3]>,
     pub(crate) scratch: crate::character_shadow::Scratch,
     buffer: wgpu::Buffer,
@@ -347,6 +349,7 @@ impl ShadowState {
         }
         .pipes(1);
         Self {
+            posed: false,
             vertices: Vec::new(),
             scratch: crate::character_shadow::Scratch::default(),
             buffer: crate::resources::buffer(
@@ -395,6 +398,7 @@ impl ShadowState {
     }
 
     pub fn clear(&mut self) {
+        self.posed = false;
         self.vertices.clear();
     }
 
@@ -449,6 +453,11 @@ impl ShadowState {
         self.draw_phase(encoder, view, depth, false);
         self.draw_phase(encoder, &display, depth, true);
         2
+    }
+
+    pub fn draw_posed_depth(&self, pass: &mut wgpu::RenderPass<'_>) {
+        pass.set_vertex_buffer(0, self.buffer.slice(..));
+        pass.draw(0..self.vertices.len() as u32, 0..1);
     }
 
     pub fn write_stencil(
@@ -545,7 +554,7 @@ impl crate::Renderer {
     /// Standalone calls to [`Renderer::render_frame`] and
     /// [`Renderer::render_frame_to`] clear the queue after rendering.
     pub fn set_shadow_triangles(&mut self, triangles: &[[f32; 3]]) {
-        self.shadows.vertices.clear();
+        self.shadows.clear();
         self.shadows.vertices.extend_from_slice(triangles);
     }
 }

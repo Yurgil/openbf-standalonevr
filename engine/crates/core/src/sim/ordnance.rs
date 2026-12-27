@@ -187,23 +187,74 @@ impl Sim {
         held0
     }
 
-    fn release_tracked_grenade(&mut self, i: usize, release: TrackedThrow) {
-        let Some((wc, slot, true)) = self.tracked_grenade_slot(self.handle(i)) else {
-            return;
+    fn tracked_launch(
+        &self,
+        owner: crate::unit::UnitHandle,
+        release: TrackedThrow,
+    ) -> Option<(usize, Vec3, Vec3)> {
+        let (wc, slot, true) = self.tracked_grenade_slot(owner)? else {
+            return None;
         };
         if wc != release.weapon_class as usize || slot != release.slot {
-            return;
+            return None;
         }
-        let unit = &self.units[i];
-        let held = usize::from(unit.cur1.unwrap());
+        let unit = self.unit(owner)?;
         let feet = unit.soldier.pos;
         let (origin, velocity) = release.release(feet);
         let eye = feet + Vec3::Y * unit.section().eye_y;
         if self.tracked_barrier(eye, origin).is_some() {
-            return;
+            return None;
         }
+        let limit = self.weapon_classes[wc]
+            .ordnance
+            .charged(1.0)
+            .velocity
+            .fmax(0.0);
+        Some((wc, origin, velocity.clamp_length_max(limit)))
+    }
+
+    /// Predict a hand launch through first contact against the current scene.
+    /// Same quantized input, speed limit, water drag and sweep as a live throw.
+    pub fn tracked_grenade_arc(
+        &self,
+        owner: crate::unit::UnitHandle,
+        release: TrackedThrow,
+        points: &mut Vec<Vec3>,
+    ) {
+        points.clear();
+        let Some((wc, origin, velocity)) = self.tracked_launch(owner, release) else {
+            return;
+        };
+        let ord = &self.weapon_classes[wc].ordnance;
+        let mut g = Sticky::new(
+            origin,
+            velocity,
+            ord.sticky.as_ref().unwrap(),
+            ord.charged(1.0).life_span,
+            owner,
+            self.units[owner.index as usize].team,
+            wc,
+        );
+        points.push(origin);
+        // Bound the cost even when aiming into open space.
+        for _ in 0..3 * crate::TICK_HZ {
+            if g.burn(crate::TICK_DT) {
+                break;
+            }
+            if let Some((point, ..)) = self.advance_sticky(&mut g, crate::TICK_DT) {
+                points.push(point);
+                break;
+            }
+            points.push(g.pos);
+        }
+    }
+
+    fn release_tracked_grenade(&mut self, i: usize, release: TrackedThrow) {
+        let Some((wc, origin, velocity)) = self.tracked_launch(self.handle(i), release) else {
+            return;
+        };
+        let held = usize::from(self.units[i].cur1.unwrap());
         let class = &self.weapon_classes[wc];
-        let velocity = velocity.clamp_length_max(class.ordnance.charged(1.0).velocity.fmax(0.0));
         let cheats = self.ammo_cheats(i);
         self.units[i].held[held]
             .state
@@ -702,6 +753,20 @@ impl Sim {
         self.stickies = list;
     }
 
+    fn advance_sticky(&self, g: &mut Sticky, dt: f32) -> Option<(Vec3, Vec3, Surface, Vec3)> {
+        let prev = g.pos;
+        let level = self.water_under(prev);
+        g.fly(dt, level.is_some_and(|l| prev.y < l));
+        let step = g.pos - prev;
+        let len = step.length();
+        if len <= 0.0 {
+            return None;
+        }
+        let dir = step / len;
+        let (point, n, surface) = self.sweep_sticky(g, prev, dir, len)?;
+        Some((point, n, surface, dir))
+    }
+
     /// One grenade's tick; `false` when it is gone.
     fn tick_sticky(&mut self, g: &mut Sticky, dt: f32) -> bool {
         if g.burn(dt) {
@@ -729,16 +794,7 @@ impl Sim {
         if let Some((_, age, _)) = g.direct.as_mut() {
             *age += dt;
         }
-        let prev = g.pos;
-        let level = self.water_under(prev);
-        g.fly(dt, level.is_some_and(|l| prev.y < l));
-        let step = g.pos - prev;
-        let len = step.length();
-        if len <= 0.0 {
-            return true;
-        }
-        let dir = step / len;
-        let Some((point, n, what)) = self.sweep_sticky(g, prev, dir, len) else {
+        let Some((point, n, what, dir)) = self.advance_sticky(g, dt) else {
             return true;
         };
         let wc = g.weapon_class;

@@ -13,6 +13,10 @@ Disney, Electronic Arts, LucasArts or Pandemic Studios.
 
 **OpenBF VR** runs on Quest 3 through Android OpenXR. It supports flat and stereo views, head and Touch tracking, first-person aiming, two-handed grips on supported weapons, a curved HUD and a Touch menu pointer. Play Instant Action, Rise of the Empire and Galactic Conquest with your own game data. The Quest APK shares the `openbf_vr` backend with PCVR.
 
+[Download the Quest 3 beta](https://github.com/Yurgil/openbf-standalonevr/releases) · [Installation](#prepare-pc-data-and-install) · [Touch controls](#touch-controls) · [VR Options](#vr-options)
+
+**New in 0.4.16 (21)** — Aim grenades with your left controller or [throw from your belt](#throwing-grenades). In Space Assault, shield generators show their energy field and beam, and nearby time bombs display the remaining seconds. Both eyes share a shadow map. This build also reduces sun glare and fixes a dark roof panel in the Grand Hall on Coruscant.
+
 ### Tested on Quest
 
 Headset testing used Quest 3 with PC game data from Star Wars: Battlefront (2004) and Star Wars: Battlefront II (2005). Game data from other platforms, including PS2 and Xbox, remain unverified on Quest. Quest 2 and Quest 3S have not been tested. The desktop compatibility information below applies to the upstream desktop build.
@@ -35,13 +39,13 @@ Use the same source revision for the app and data. For a build from this branch,
 Enable developer mode, connect the Quest by USB, accept USB debugging and confirm it appears in `adb devices`. For a local build, use the [build output](#build-the-arm64-apk) in the install command. Install your app and copy its matching baked directories to the app's external storage.
 
 ```sh
-adb install "/path/to/openbf-vr-0.4.15.20-beta.apk"
+adb install -r "/path/to/openbf-vr-0.4.16.21-beta.apk"
 dst=/sdcard/Android/data/org.openbf.quest/files
 adb shell mkdir -p "$dst"
 adb push engine/assets_baked engine/missions "$dst/"
 ```
 
-You can also copy an `openbf.pak` containing both directories to the same location. Use `adb install -r` for an in-place update signed with the same key. For the older `maps-campaign-5015e39` pack, follow the [Galactic Conquest supplement instructions](docs/quest-android.md#offline-galactic-conquest).
+You can also copy an `openbf.pak` containing both directories to the same location. If you already have the 0.4.15 (20) beta and its game data, run only the install command above. Keep the existing app installed to preserve your saves. For the older `maps-campaign-5015e39` pack, follow the [Galactic Conquest supplement instructions](docs/quest-android.md#offline-galactic-conquest).
 
 ### Touch controls
 
@@ -66,7 +70,7 @@ These are the default bindings for Meta Quest Touch controllers. **L3** and **R3
 | L3 while moving forward | Sprint |
 | R3 | Toggle zoom, including in stereo |
 | Right trigger | Fire the primary weapon |
-| Left trigger | Use the secondary weapon |
+| Left trigger | Use the secondary weapon. With a grenade selected, [hold to aim and release to throw](#throwing-grenades) in solo first-person stereo |
 | Right Grip | Cycle primary weapons |
 | Left Grip away from the foregrip | Cycle secondary weapons |
 | Hold Left Grip near the foregrip | Steady a supported weapon with both hands |
@@ -74,6 +78,15 @@ These are the default bindings for Meta Quest Touch controllers. **L3** and **R3
 | B while stationary | Crouch or stand up |
 | X | Reload |
 | Y | Interact or enter a vehicle |
+
+#### Throwing grenades
+
+In solo play, enable **Stereo View** and select **1st Person**. Release the foregrip and use **Left Grip** away from the gun to cycle to a grenade.
+
+- **Aim with an arc** (default). Hold the left trigger and point your left controller. The arc shows up to three seconds of flight and stops at the first impact. Release within **0.35 seconds** for a short toss. Hold longer to increase power over the next second.
+- **Throw from your belt**. Enable **Options → VR Options → Immersion → Hand Throw**. Press and hold the left trigger at your left hip, lift your hand, then swing and release the trigger. Keep hold of the controller. Your swing determines the throw.
+
+Time bombs, detpacks and mines keep their usual controls. Only time bombs show a countdown.
 
 #### Button combinations
 
@@ -145,7 +158,8 @@ Open **Options → VR Options** from the main menu or the pause screen.
 | Setting | Default | What it does |
 | --- | --- | --- |
 | Stereo View | Off | Enable separate views for each eye and head tracking in battle |
-| Immersive Weapons | On | Add weapon weight, recoil and grip-dependent spread in solo first-person stereo play |
+| Immersion → Weapon Recoil | On | Add weapon weight, recoil and grip-dependent spread in solo first-person stereo play |
+| Immersion → Hand Throw | Off | Pick up a grenade at your left hip and throw it with a swing |
 | Low Power Resolution | Off | Reduce the stereo world resolution while keeping the HUD at full resolution. Available in stereo |
 | VR HUD Layout | — | Move and resize individual HUD elements during a battle |
 
@@ -153,7 +167,7 @@ Open **Options → VR Options** from the main menu or the pause screen.
 
 Enable **Stereo View** and select **Options → Graphics Options → Viewpoint → 1st Person**. Aim with the right controller. Bring your left hand to the front of the gun, then squeeze and hold **Left Grip**. Release it to aim one-handed again.
 
-Bracing a rifle steadies it and reduces recoil. Recoil follows the angle of the barrel while the camera follows your head. Turn **Immersive Weapons** off for direct tracking. See the [Quest weapon guide](docs/quest-android.md#weapon-handling-on-quest-3) for details.
+Bracing a rifle steadies it and reduces recoil. Recoil follows the angle of the barrel while the camera follows your head. Turn **Immersion → Weapon Recoil** off for direct tracking. See the [Quest weapon guide](docs/quest-android.md#weapon-handling-on-quest-3) for details.
 
 #### HUD layout editor
 
@@ -165,6 +179,10 @@ Open **Pause → Options → VR Options → VR HUD Layout** during a battle.
 | Left stick ← / → | Choose a HUD element or adjust its position or size |
 | A | Activate the selected option |
 | B | Finish editing |
+
+### Quest graphics
+
+The Quest build uses a shared 2048 × 2048 shadow map, soft particles and distant terrain where supported. **Hard Shadows** starts on at each launch. Changes to this setting last until you close the app.
 
 ### Build the ARM64 APK
 

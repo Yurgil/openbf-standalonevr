@@ -31,9 +31,22 @@ const INVISIBLE_POSTS: [&str; 2] = [
 const PROP_TEAM: u32 = 2_734_521_612;
 
 pub fn upload_scene(r: &mut Renderer, scene: &Scene) -> Result<SceneGpu> {
-    // The coarse sheet has a different height and texture over the same
-    // footprint. A radial switch between the two leaves a ring in VR.
-    upload_scene_with_terrain_lod(r, scene, !cfg!(target_os = "android"))
+    upload_scene_with_terrain_lod(r, scene, true)
+}
+
+// Move both sides of the transition together. Never cull detailed ground
+// on maps without a drawable sheet extending beyond the requested range.
+fn quest_trial_range(authored: Option<(f32, f32)>) -> Option<(f32, f32)> {
+    const SWITCH_M: f32 = 360.0;
+    authored.and_then(|(_, far)| (far > SWITCH_M).then_some((SWITCH_M, far)))
+}
+
+#[test]
+fn quest_trial_range_requires_coverage() {
+    assert_eq!(quest_trial_range(None), None);
+    assert_eq!(quest_trial_range(Some((200.0, 360.0))), None);
+    assert_eq!(quest_trial_range(Some((100.0, 300.0))), None);
+    assert_eq!(quest_trial_range(Some((270.0, 2000.0))), Some((360.0, 2000.0)));
 }
 
 pub(super) fn upload_scene_with_terrain_lod(
@@ -63,6 +76,8 @@ pub(super) fn upload_scene_with_terrain_lod(
         &scene.manifest.lighting,
         scene.manifest.sky.as_ref(),
     );
+    #[cfg(target_os = "android")]
+    let terrain_lod = quest_trial_range(terrain_lod);
     let terrain_cull = cull.filter(|_| allow_terrain_lod);
     let detailed_far = terrain_cull.map(|c| c.terrain);
     let terrain_far = terrain_lod.map(|r| r.0).or(detailed_far);
@@ -914,8 +929,15 @@ pub(super) fn upload_scene_with_terrain_lod(
         holo: crate::holo::HoloArt::load(r, scene),
     };
     gpu.set_terrain_lod(
-        std::env::var("OPENBF_TERRAIN_LOD").as_deref() == Ok("1")
+        cfg!(target_os = "android")
+            || std::env::var("OPENBF_TERRAIN_LOD").as_deref() == Ok("1")
             || (lowres_enabled() && cull.is_some()),
     );
+    #[cfg(target_os = "android")]
+    crate::android::log(&format!(
+        "Quest trial map={} terrain range (m)={:?}",
+        scene.manifest.map,
+        gpu.terrain_lod.as_ref().map(|lod| (lod.near, lod.far))
+    ));
     Ok(gpu)
 }

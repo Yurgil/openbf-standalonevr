@@ -163,6 +163,12 @@ impl App {
             self.tiers.down,
         ));
         self.fx.preload(renderer);
+        #[cfg(target_os = "android")]
+        {
+            self.timer_font = super::quest_ordnance::TimerFont::load(renderer, &self.assets_dir)
+                .inspect_err(|e| eprintln!("time bomb HUD: {e:#}"))
+                .ok();
+        }
         self.soldier_vis = Some(game::soldier_vis::SoldierVisuals::for_walk(
             renderer,
             &self.assets_dir,
@@ -522,6 +528,10 @@ impl App {
         self.gpu = None;
         self.hud_view = None;
         self.soldier_vis = None;
+        #[cfg(target_os = "android")]
+        {
+            self.timer_font = None;
+        }
         self.vehicle_vis = Default::default();
         self.deka_vis = Default::default();
         self.spawn_preview = Default::default();

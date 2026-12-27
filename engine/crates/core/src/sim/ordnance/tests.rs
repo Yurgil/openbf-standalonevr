@@ -281,6 +281,33 @@ fn throws(s: &Sim) -> usize {
 }
 
 #[test]
+fn tracked_grenade_arc_matches_flight_until_first_floor_contact() {
+    for bf2 in [false, true] {
+        let (mut sim, player) = grenadier(bf2);
+        let (class, slot, _) = sim.tracked_grenade_slot(player).unwrap();
+        let release = TrackedThrow::new(
+            class as u32,
+            slot,
+            Vec3::Y * 1.2,
+            Vec3::new(-1.0, 2.0, -6.0),
+        );
+        let mut path = Vec::new();
+        sim.tracked_grenade_arc(player, release, &mut path);
+        assert!(sim.stickies.is_empty());
+        assert!(path.len() > 3);
+        // The terrain sweep samples the chord and the bounce pushes off the surface.
+        sim.release_tracked_grenade(player.index as usize, release);
+        for point in &path[..path.len() - 1] {
+            assert!(sim.stickies[0].pos.abs_diff_eq(*point, 1e-5));
+            sim.step(&[PadState::default()]);
+        }
+        assert!(sim.stickies[0].touched.is_some());
+        let contact = path.last().unwrap();
+        assert!(sim.stickies[0].pos.distance(*contact) <= crate::sticky::PUSH_OFF + 1e-5);
+    }
+}
+
+#[test]
 fn tracked_grenade_waits_for_release_and_uses_the_hand_launch() {
     use crate::sim::TrackedCombat;
     for bf2 in [false, true] {

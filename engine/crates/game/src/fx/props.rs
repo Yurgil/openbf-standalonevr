@@ -327,6 +327,80 @@ pub(super) fn load(scene: &crate::assets::Scene, library: &Library) -> (Vec<Atta
 mod tests {
     use super::*;
     #[test]
+    fn space_shield_generator_follows_health_and_destruction() {
+        let root = std::env::var_os("OPENBF_CAMPAIGN_BAKED")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(crate::assets::baked_root);
+        for level in [
+            "bf2_spa1", "bf2_spa3", "bf2_spa6", "bf2_spa7", "bf2_spa8", "bf2_spa9",
+        ] {
+            let sides = match level {
+                "bf2_spa3" | "bf2_spa6" | "bf2_spa7" => ["rep", "cis"],
+                _ => ["all", "imp"],
+            };
+            let map = root.join(level);
+            if !pak::exists(map.join("manifest.ron")) {
+                eprintln!("SKIP: {level} not baked");
+                continue;
+            }
+            let (scene, _) = crate::assets::load_battle_scene(&map, "ass").unwrap();
+            let mut sim = core::sim::Sim::empty(1);
+            scene.install_collision(&mut sim);
+            crate::vehicle_pads::install(
+                &mut sim,
+                &scene.manifest,
+                &map,
+                &root.join("classes"),
+                &sides.map(String::from),
+            )
+            .unwrap();
+            let generators: Vec<_> = sim
+                .stations
+                .iter()
+                .enumerate()
+                .filter_map(|(i, s)| {
+                    let class = &scene.manifest.instances[s.instance? as usize].class;
+                    class
+                        .eq_ignore_ascii_case("cis_fedcruiser_commandroom_sg_blender")
+                        .then_some(i)
+                })
+                .collect();
+            assert_eq!(generators.len(), 2, "{level}");
+            let mut fx = Fx::load(&root, &map, "bf2", &sides);
+            for i in generators {
+                for (step, fraction) in [1.0, 0.8, 0.6, 0.5, 0.3, 0.2, 0.05].into_iter().enumerate()
+                {
+                    sim.stations[i].health.cur = sim.stations[i].health.max * fraction;
+                    fx.ingest_sim(&sim);
+                    let live = fx
+                        .live
+                        .iter_mut()
+                        .find(|e| e.station == Some((i, step)))
+                        .unwrap_or_else(|| panic!("{level} generator {i} missing at {fraction}"));
+                    let mut name = "spa_sfx_blender".to_owned();
+                    if step > 0 {
+                        name.push_str(&format!("_destruct{step}"));
+                    }
+                    assert_eq!(live.name(), Some(name.as_str()));
+                    live.advance(0.25);
+                    let particles = live.particles();
+                    assert!(particles[0].iter().any(|p| p.rgba[3] > 0.0), "{level} tank");
+                    assert!(
+                        particles.iter().skip(1).flatten().any(|p| p.rgba[3] > 0.0),
+                        "{level} beam"
+                    );
+                }
+                sim.stations[i].destroyed = true;
+                fx.ingest_sim(&sim);
+                assert!(!fx
+                    .live
+                    .iter()
+                    .any(|e| e.station.is_some_and(|(s, _)| s == i)));
+            }
+        }
+    }
+
+    #[test]
     fn mustafar_console_damage_drives_its_authored_smoke() {
         let root = crate::assets::baked_root();
         let map = root.join("bf2_mus1");
