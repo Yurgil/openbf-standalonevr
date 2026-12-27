@@ -59,8 +59,9 @@ pub(super) struct TimerFont {
 impl TimerFont {
     pub(super) fn load(r: &mut render::Renderer, root: &std::path::Path) -> anyhow::Result<Self> {
         let dir = root.join("common_bf2/fonts");
+        let face = ui::typography::Face::Large.role();
         let font: manifest::hud::HudFont =
-            ron::from_str(&pak::read_to_string(dir.join("gamefont_large.ron"))?)?;
+            ron::from_str(&pak::read_to_string(dir.join(format!("{face}.ron")))?)?;
         let mut digits = Vec::with_capacity(10);
         for code in b'0'..=b'9' {
             let g = font
