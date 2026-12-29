@@ -37,6 +37,7 @@ fn rebuild_notice_blocks_play_until_the_game_is_rebuilt() {
     let _ = std::fs::remove_dir_all(&dir);
     let paths = LauncherPaths::from_exe(&dir.join("openbf-launcher"), None);
     let mut app = LauncherApp::new(paths, || {});
+    app.page = Page::Play;
     app.game_ready = true;
     app.freshness = Freshness::Rebuild(RebuildReason::DataChanged);
     assert!(!app.prepare_play());
@@ -147,6 +148,7 @@ fn desktop_mode_retry_obeys_the_rebuild_gate() {
     .save(&paths.startup_error_path())
     .unwrap();
     let mut app = LauncherApp::new(paths, || {});
+    app.page = Page::Play;
     assert!(app.startup_error.is_some());
     app.game_ready = true;
     let ctx = egui::Context::default();
@@ -197,7 +199,12 @@ fn headless_ui_renders_every_page_without_panic() {
         outcome: None,
     });
 
-    assert_eq!(app.page, Page::Play);
+    if cfg!(feature = "quest-installer") {
+        assert_eq!(app.page, Page::Quest);
+        assert!(!UpdateWorker::updates_configured());
+    } else {
+        assert_eq!(app.page, Page::Play);
+    }
     for page in Page::ALL {
         app.page = page;
         let out = ctx.run(input.clone(), |ctx| {
@@ -434,6 +441,7 @@ fn whats_new_banner_appears_after_version_upgrade_and_dismisses_cleanly() {
     notes.save(&paths.data_dir.join("whats_new.json")).unwrap();
 
     let mut app = LauncherApp::new(paths.clone(), || {});
+    app.page = Page::Play;
     assert!(app.whats_new_notice.is_some());
 
     let ctx = egui::Context::default();
@@ -571,6 +579,7 @@ fn one_update_banner_on_play_and_only_a_link_in_options() {
     let _ = std::fs::remove_dir_all(&dir);
     let paths = LauncherPaths::from_exe(&dir.join("openbf-launcher"), None);
     let mut app = LauncherApp::new(paths, || {});
+    app.page = Page::Play;
     let ctx = egui::Context::default();
     LauncherApp::configure_style(&ctx);
 

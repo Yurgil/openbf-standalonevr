@@ -394,7 +394,7 @@ impl LauncherApp {
     }
 
     /// The last build's progress bar, status line and console.
-    fn draw_build_progress(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn draw_build_progress(&mut self, ui: &mut egui::Ui) {
         let Some(snap) = &self.last_build else {
             return;
         };

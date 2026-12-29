@@ -387,7 +387,9 @@ impl UpdateWorker {
 
     /// True when signing keys are embedded (or `OPENBF_UPDATE_URL` is set for testing).
     pub fn updates_configured() -> bool {
-        !EMBEDDED_SIGNING_PUBKEYS.is_empty() || net::allow_custom_update_host()
+        // The upstream desktop release would replace the Quest installer.
+        !cfg!(feature = "quest-installer")
+            && (!EMBEDDED_SIGNING_PUBKEYS.is_empty() || net::allow_custom_update_host())
     }
 
     pub fn check_for_updates(&self, silent: bool, data_dir: std::path::PathBuf) {

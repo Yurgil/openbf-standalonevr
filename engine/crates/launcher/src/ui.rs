@@ -25,6 +25,7 @@ mod mod_import;
 mod options;
 mod packs;
 mod play;
+mod quest;
 mod theme;
 mod widgets;
 
@@ -59,15 +60,17 @@ pub enum Page {
     GameFiles,
     Mods,
     Textures,
+    Quest,
     Options,
 }
 
 impl Page {
-    const ALL: [Page; 5] = [
+    const ALL: [Page; 6] = [
         Page::Play,
         Page::GameFiles,
         Page::Mods,
         Page::Textures,
+        Page::Quest,
         Page::Options,
     ];
 
@@ -77,6 +80,7 @@ impl Page {
             Page::GameFiles => "Game files",
             Page::Mods => "Mods",
             Page::Textures => "Textures",
+            Page::Quest => "Quest 3",
             Page::Options => "Options",
         }
     }
@@ -138,6 +142,7 @@ pub struct LauncherApp {
     macos_unwritable: bool,
     health_marked: bool,
     toast: Option<(String, Instant)>,
+    quest: quest::Quest,
     archive_import: Option<mod_import::ArchiveImport>,
     wake: Arc<dyn Fn() + Send + Sync>,
 }
@@ -213,7 +218,11 @@ impl LauncherApp {
         let mut app = Self {
             paths,
             config,
-            page: Page::Play,
+            page: if cfg!(feature = "quest-installer") {
+                Page::Quest
+            } else {
+                Page::Play
+            },
             game_ready: false,
             built_has_bf1: false,
             freshness: Freshness::Unchecked,
@@ -254,9 +263,14 @@ impl LauncherApp {
             macos_unwritable,
             health_marked: false,
             toast: None,
+            quest: quest::Quest::default(),
             archive_import: None,
             wake,
         };
+        if cfg!(feature = "quest-installer") {
+            let apk = app.paths.install_root().join("OpenBF-Quest3.apk");
+            app.quest.apk = apk.is_file().then_some(apk);
+        }
         app.refresh_fs_state();
         if let Some(note) = migration_notice {
             app.show_toast_for(note, MIGRATION_TOAST_SECS);
@@ -502,6 +516,7 @@ impl LauncherApp {
         self.poll_mods(Some(ctx));
         self.poll_background_tasks();
         self.poll_archive_import(ctx);
+        self.quest.poll();
         let building = self.build.is_some();
         let updating = self.update_worker.is_busy();
         let installing_update = self.update_worker.is_installing();
@@ -537,7 +552,12 @@ impl LauncherApp {
                 });
                 ui.add_space(22.0);
                 for page in Page::ALL {
-                    if sidebar_nav_button(ui, page.label(), self.page == page) {
+                    if ui
+                        .add_enabled_ui(!self.quest.busy(), |ui| {
+                            sidebar_nav_button(ui, page.label(), self.page == page)
+                        })
+                        .inner
+                    {
                         if page == Page::Textures && self.page != Page::Textures {
                             self.trigger_pack_survey();
                         }
@@ -579,6 +599,7 @@ impl LauncherApp {
                     Page::GameFiles => self.draw_game_files_page(ui, building),
                     Page::Mods => self.draw_mods_page(ui),
                     Page::Textures => self.draw_textures_page(ui, building, installing_update),
+                    Page::Quest => self.draw_quest_page(ui, building, updating),
                     Page::Options => {
                         self.draw_options_page(ui, building, updating, installing_update)
                     }

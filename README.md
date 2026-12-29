@@ -1,10 +1,12 @@
-# OpenBF
+# OpenBF VR for Meta Quest 3
 
-OpenBF is an open-source remake that combines Star Wars: Battlefront (2004)
-and Star Wars: Battlefront II (2005) into one game for Windows, Linux and
-macOS. It is new code, written in Rust with help from AI agents and community
-contributors. You build it from your own copies of the games, on your own
-machine. No game files are included.
+Play **Star Wars Battlefront II (2005)** on Quest 3 without a PC connection after setup. Add your copy of **Battlefront (2004)** for its maps. OpenBF is an open-source remake written in Rust with help from AI agents and community contributors. You supply the classic PC game files.
+
+**[Download for Windows x64](https://github.com/Yurgil/openbf-standalonevr/releases/download/quest-installer-preview-1/OpenBF-Quest3-Windows-x64.zip)** · **[Download for Mac with Apple silicon](https://github.com/Yurgil/openbf-standalonevr/releases/download/quest-installer-preview-1/OpenBF-Quest3-macOS-arm64.zip)**
+
+**[Step-by-step installation with screenshots](docs/quest-install.md)** · [Preview notes and checksums](https://github.com/Yurgil/openbf-standalonevr/releases/tag/quest-installer-preview-1)
+
+Each ZIP contains the Quest installer, converter, FFmpeg and the **OpenBF VR 0.4.16 (21)** APK. You'll also need [Google Platform-Tools](https://developer.android.com/tools/releases/platform-tools), a USB data cable and Developer Mode on Quest. No terminal or compiler is needed. Already playing build 21? You can keep your installation.
 
 **Unofficial fan project.** Not affiliated with or endorsed by Lucasfilm,
 Disney, Electronic Arts, LucasArts or Pandemic Studios.
@@ -13,7 +15,7 @@ Disney, Electronic Arts, LucasArts or Pandemic Studios.
 
 **OpenBF VR** runs on Quest 3 through Android OpenXR. It supports flat and stereo views, head and Touch tracking, first-person aiming, two-handed grips on supported weapons, a curved HUD and a Touch menu pointer. Play Instant Action, Rise of the Empire and Galactic Conquest with your own game data. The Quest APK shares the `openbf_vr` backend with PCVR.
 
-[Download the Quest 3 beta](https://github.com/Yurgil/openbf-standalonevr/releases) · [Installation](#prepare-pc-data-and-install) · [Touch controls](#touch-controls) · [VR Options](#vr-options)
+[APK only](https://github.com/Yurgil/openbf-standalonevr/releases/tag/v0.4.16.21-beta) · [Installation](docs/quest-install.md) · [Touch controls](#touch-controls) · [VR Options](#vr-options)
 
 **New in 0.4.16 (21)** — Aim grenades with your left controller or [throw from your belt](#throwing-grenades). In Space Assault, shield generators show their energy field and beam, and nearby time bombs display the remaining seconds. Both eyes share a shadow map. This build also reduces sun glare and fixes a dark roof panel in the Grand Hall on Coruscant.
 
@@ -29,23 +31,12 @@ Headset testing used Quest 3 with PC game data from Star Wars: Battlefront (2004
 
 ### Prepare PC data and install
 
-Use the same source revision for the app and data. For a build from this branch, install the [host build tools](docs/building.md#tools), including ffmpeg with Vorbis support. Set `BF1` and `BF2` to the absolute paths of your classic PC installations. From the repository root, run the scan and check the result before baking.
+1. Extract the entire ZIP into a writable folder. Open **OpenBF** and select **Quest 3**.
+2. Click **Find PC installs** or add your game folder under **Game files**. Click **Build data** and wait for **Ready**.
+3. Enable Developer Mode on the headset. Connect it over USB, select **adb** from Platform-Tools and approve USB debugging in the headset.
+4. Click **Check USB**, then **Install on Quest 3**. Leave **Update APK only** off for a first installation. Once verification finishes, open **OpenBF VR** in **Unknown Sources** on Quest.
 
-```sh
-(cd engine && cargo xtask pack --scan-only --game-files "$BF1" --game-files "$BF2")
-(cd engine && cargo xtask pack --bake-only --game-files "$BF1" --game-files "$BF2")
-```
-
-Enable developer mode, connect the Quest by USB, accept USB debugging and confirm it appears in `adb devices`. For a local build, use the [build output](#build-the-arm64-apk) in the install command. Install your app and copy its matching baked directories to the app's external storage.
-
-```sh
-adb install -r "/path/to/openbf-vr-0.4.16.21-beta.apk"
-dst=/sdcard/Android/data/org.openbf.quest/files
-adb shell mkdir -p "$dst"
-adb push engine/assets_baked engine/missions "$dst/"
-```
-
-You can also copy an `openbf.pak` containing both directories to the same location. If you already have the 0.4.15 (20) beta and its game data, run only the install command above. Keep the existing app installed to preserve your saves. For the older `maps-campaign-5015e39` pack, follow the [Galactic Conquest supplement instructions](docs/quest-android.md#offline-galactic-conquest).
+[See screenshots, setup requirements and troubleshooting](docs/quest-install.md). The Windows installer is cross-compiled and has not been tested on Windows. The macOS app is not notarized.
 
 ### Touch controls
 
@@ -194,7 +185,36 @@ bash android/build.sh
 
 The test-signed APK is written to `android/app/build/outputs/apk/release/app-release.apk`. Use the original debug keystore via `OPENBF_BETA_KEYSTORE` when building an update for an existing test installation.
 
+### Developer setup
+
+[Build and package the Quest installer](docs/quest-installer-build.md)
+
+<details>
+<summary>Prepare and install data manually from source</summary>
+
+Use the same source revision for the app and data. For a build from this branch, install the [host build tools](docs/building.md#tools), including ffmpeg with Vorbis support. Set `BF1` and `BF2` to the absolute paths of your classic PC installations. From the repository root, run the scan and check the result before baking.
+
+```sh
+(cd engine && cargo xtask pack --scan-only --game-files "$BF1" --game-files "$BF2")
+(cd engine && cargo xtask pack --bake-only --game-files "$BF1" --game-files "$BF2")
+```
+
+Enable developer mode, connect the Quest by USB, accept USB debugging and confirm it appears in `adb devices`. For a local build, use the [build output](#build-the-arm64-apk) in the install command. Install your app and copy its matching baked directories to the app's external storage.
+
+```sh
+adb install -r "/path/to/openbf-vr-0.4.16.21-beta.apk"
+dst=/sdcard/Android/data/org.openbf.quest/files
+adb shell mkdir -p "$dst"
+adb push engine/assets_baked engine/missions "$dst/"
+```
+
+You can also copy an `openbf.pak` containing both directories to the same location. If you already have the 0.4.15 (20) beta and its game data, run only the install command above. Keep the existing app installed to preserve your saves. For the older `maps-campaign-5015e39` pack, follow the [Galactic Conquest supplement instructions](docs/quest-android.md#offline-galactic-conquest).
+
+</details>
+
 ## Get it on desktop
+
+The following downloads are for playing on a computer. For standalone VR, use the [Quest installer](docs/quest-install.md).
 
 1. Download the launcher for your system from
    [Releases](https://github.com/sprucey149/openbf/releases/latest).
@@ -254,7 +274,8 @@ versions of the game, so they will not look the way they do today.
 
 ## Links
 
-- [Install, update and troubleshooting](docs/install.md)
+- [Quest 3 installation and troubleshooting](docs/quest-install.md)
+- [Desktop installation and updates](docs/install.md)
 - [Playing, controls and bug reports](docs/playing.md)
 - [LAN and VPN games](docs/lan.md)
 - [Privacy](docs/privacy.md): gameplay records stay on your machine; nothing

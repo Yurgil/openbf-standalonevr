@@ -13,6 +13,8 @@ required-features = ["gui"]
 # bake code (cargo xtask) turn it off with default-features = false.
 [features]
 default = ["gui"]
+# Standalone Quest bundle, paired with its own APK and updated as one unit.
+quest-installer = ["gui"]
 gui = ["dep:egui", "dep:egui-wgpu", "dep:egui-winit", "dep:pollster", "dep:rfd", "dep:wgpu", "dep:winit"]
 
 [dependencies]

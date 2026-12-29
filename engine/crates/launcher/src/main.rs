@@ -356,7 +356,9 @@ fn main() -> Result<()> {
     }
 
     let paths = LauncherPaths::discover();
-    if launcher::updater::maybe_handoff_to_current_version(&paths) {
+    if !cfg!(feature = "quest-installer")
+        && launcher::updater::maybe_handoff_to_current_version(&paths)
+    {
         return Ok(());
     }
     let event_loop = EventLoop::<UserEvent>::with_user_event()

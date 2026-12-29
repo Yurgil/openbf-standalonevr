@@ -114,6 +114,15 @@ impl LauncherApp {
         self.trigger_source_scan();
     }
 
+    pub(super) fn find_pc_installs(&mut self) {
+        if self.add_detected_installs(detect::detect_pc_installs()) {
+            self.game_paths_changed();
+            self.show_toast("Added the PC installs found");
+        } else {
+            self.show_toast("No new Steam, GOG or EA Battlefront installs found");
+        }
+    }
+
     pub(super) fn draw_game_files_page(&mut self, ui: &mut egui::Ui, building: bool) {
         page_title(
             ui,
@@ -131,12 +140,7 @@ impl LauncherApp {
                 self.add_picked(pick_disc_image("Add a disc image"));
             }
             if flat_button(ui, "Find PC installs", Vec2::new(142.0, 34.0), !building) {
-                if self.add_detected_installs(detect::detect_pc_installs()) {
-                    self.game_paths_changed();
-                    self.show_toast("Added the PC installs found");
-                } else {
-                    self.show_toast("No new Steam, GOG or EA Battlefront installs found");
-                }
+                self.find_pc_installs();
             }
             if self.scanning_sources {
                 ui.add_space(8.0);
@@ -210,7 +214,7 @@ impl LauncherApp {
     }
 
     /// One line on what the build will use, or what is missing.
-    fn draw_selection_summary(&self, ui: &mut egui::Ui) {
+    pub(super) fn draw_selection_summary(&self, ui: &mut egui::Ui) {
         if !self.sources_scanned {
             return;
         }
