@@ -7,7 +7,7 @@ if [[ $# != 5 ]]; then
     exit 2
 fi
 repo=$(cd "$(dirname "$0")/.." && pwd)
-name="OpenBF-Quest3-$1"
+name="OpenBF-Quest-$1"
 bins=$2
 base=$3
 apk=$4
@@ -49,7 +49,7 @@ case "$1" in
         ;;
     *) echo "Unknown platform" >&2; exit 2 ;;
 esac
-cp "$apk" "$root/OpenBF-Quest3.apk"
+cp "$apk" "$root/OpenBF-Quest.apk"
 cp "$repo/LICENSE" "$root/"
 mkdir -p "$root/docs/images/quest"
 cp "$repo/docs/images/quest/"openbf-{quest,sources,usb}.png "$root/docs/images/quest/"

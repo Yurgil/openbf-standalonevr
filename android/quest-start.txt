@@ -1,11 +1,14 @@
-OpenBF VR for Quest 3  |  Installer preview 1  |  APK 0.4.16 (21)
+OpenBF VR for Meta Quest  |  Installer preview 2  |  APK 0.4.16 (21)
+
+USB installation for Quest 2, Quest Pro, Quest 3 and Quest 3S.
+Only Quest 3 has been tested on hardware. Other models are experimental.
 
 Full guide with pictures
-https://github.com/Yurgil/openbf-standalonevr/blob/quest-installer-preview-1/docs/quest-install.md
+https://github.com/Yurgil/openbf-standalonevr/blob/quest-installer-preview-2/docs/quest-install.md
 
 1. Extract this whole folder. On Mac, move it out of Downloads.
-   Keep OpenBF-Quest3.apk next to the launcher and open OpenBF.
-2. In Quest 3, click Find PC installs. You need Battlefront II (2005).
+   Keep OpenBF-Quest.apk next to the launcher and open OpenBF.
+2. In Quest, click Find PC installs. You need Battlefront II (2005).
    If the search misses it, choose Game files > Add folder.
    Battlefront (2004) adds more maps.
 3. Click Build data. Wait for Ready. Step 5 can take a long time.
@@ -13,10 +16,10 @@ https://github.com/Yurgil/openbf-standalonevr/blob/quest-installer-preview-1/doc
    Download and extract Google Platform-Tools for your computer.
    https://developer.android.com/tools/releases/platform-tools
 5. Click Choose adb and select adb.exe on Windows or adb on Mac.
-   Connect Quest 3 by USB, click Check USB and allow debugging in the
+   Connect Quest by USB, click Check USB and allow debugging in the
    headset. Click Check USB again to confirm the connection.
 6. Close the game on Quest and leave Update APK only unchecked for
-   the first install. Click Install on Quest 3 and wait for verification.
+   the first install. Click Install on Quest and wait for verification.
 7. Open Unknown Sources on the headset and start OpenBF VR.
 
 Already playing build 21? Your app is up to date. Full installation

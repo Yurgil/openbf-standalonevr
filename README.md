@@ -1,19 +1,21 @@
-# OpenBF VR for Meta Quest 3
+# OpenBF VR for Meta Quest
 
-Play **Star Wars Battlefront II (2005)** on Quest 3 without a PC connection after setup. Add your copy of **Battlefront (2004)** for its maps. OpenBF is an open-source remake written in Rust with help from AI agents and community contributors. You supply the classic PC game files.
+Play **Star Wars Battlefront II (2005)** on Quest without a PC connection after setup. Add your copy of **Battlefront (2004)** for its maps. OpenBF is an open-source remake written in Rust with help from AI agents and community contributors. You supply the classic PC game files.
 
-**[Download for Windows x64](https://github.com/Yurgil/openbf-standalonevr/releases/download/quest-installer-preview-1/OpenBF-Quest3-Windows-x64.zip)** · **[Download for Mac with Apple silicon](https://github.com/Yurgil/openbf-standalonevr/releases/download/quest-installer-preview-1/OpenBF-Quest3-macOS-arm64.zip)**
+**[Download for Windows x64](https://github.com/Yurgil/openbf-standalonevr/releases/download/quest-installer-preview-2/OpenBF-Quest-Windows-x64.zip)** · **[Download for Mac with Apple silicon](https://github.com/Yurgil/openbf-standalonevr/releases/download/quest-installer-preview-2/OpenBF-Quest-macOS-arm64.zip)**
 
-**[Step-by-step installation with screenshots](docs/quest-install.md)** · [Preview notes and checksums](https://github.com/Yurgil/openbf-standalonevr/releases/tag/quest-installer-preview-1)
+**[Step-by-step installation with screenshots](docs/quest-install.md)** · [Preview notes and checksums](https://github.com/Yurgil/openbf-standalonevr/releases/tag/quest-installer-preview-2)
+
+**Headsets.** The installer recognizes **Quest 2, Quest Pro, Quest 3 and Quest 3S** over USB. We have tested the game on **Quest 3**. The other three models are experimental. Their startup, controls and frame rates still need hardware testing.
 
 Each ZIP contains the Quest installer, converter, FFmpeg and the **OpenBF VR 0.4.16 (21)** APK. You'll also need [Google Platform-Tools](https://developer.android.com/tools/releases/platform-tools), a USB data cable and Developer Mode on Quest. No terminal or compiler is needed. Already playing build 21? You can keep your installation.
 
 **Unofficial fan project.** Not affiliated with or endorsed by Lucasfilm,
 Disney, Electronic Arts, LucasArts or Pandemic Studios.
 
-## Quest 3 standalone beta
+## Quest standalone beta
 
-**OpenBF VR** runs on Quest 3 through Android OpenXR. It supports flat and stereo views, head and Touch tracking, first-person aiming, two-handed grips on supported weapons, a curved HUD and a Touch menu pointer. Play Instant Action, Rise of the Empire and Galactic Conquest with your own game data. The Quest APK shares the `openbf_vr` backend with PCVR.
+**OpenBF VR** uses Android OpenXR. It supports flat and stereo views, head and Touch tracking, first-person aiming, two-handed grips on supported weapons, a curved HUD and a Touch menu pointer. Play Instant Action, Rise of the Empire and Galactic Conquest with your own game data. The Quest APK shares the `openbf_vr` backend with PCVR.
 
 [APK only](https://github.com/Yurgil/openbf-standalonevr/releases/tag/v0.4.16.21-beta) · [Installation](docs/quest-install.md) · [Touch controls](#touch-controls) · [VR Options](#vr-options)
 
@@ -21,7 +23,7 @@ Disney, Electronic Arts, LucasArts or Pandemic Studios.
 
 ### Tested on Quest
 
-Headset testing used Quest 3 with PC game data from Star Wars: Battlefront (2004) and Star Wars: Battlefront II (2005). Game data from other platforms, including PS2 and Xbox, remain unverified on Quest. Quest 2 and Quest 3S have not been tested. The desktop compatibility information below applies to the upstream desktop build.
+Headset testing used Quest 3 with PC game data from Star Wars: Battlefront (2004) and Star Wars: Battlefront II (2005). Game data from other platforms, including PS2 and Xbox, remain unverified on Quest. The desktop compatibility information below applies to the upstream desktop build.
 
 ### Multiplayer on Quest
 
@@ -31,10 +33,10 @@ Headset testing used Quest 3 with PC game data from Star Wars: Battlefront (2004
 
 ### Prepare PC data and install
 
-1. Extract the entire ZIP into a writable folder. Open **OpenBF** and select **Quest 3**.
+1. Extract the entire ZIP into a writable folder. Open **OpenBF** and select **Quest**.
 2. Click **Find PC installs** or add your game folder under **Game files**. Click **Build data** and wait for **Ready**.
 3. Enable Developer Mode on the headset. Connect it over USB, select **adb** from Platform-Tools and approve USB debugging in the headset.
-4. Click **Check USB**, then **Install on Quest 3**. Leave **Update APK only** off for a first installation. Once verification finishes, open **OpenBF VR** in **Unknown Sources** on Quest.
+4. Click **Check USB**, then **Install on Quest**. Leave **Update APK only** off for a first installation. Once verification finishes, open **OpenBF VR** in **Unknown Sources** on Quest.
 
 [See screenshots, setup requirements and troubleshooting](docs/quest-install.md). The Windows installer is cross-compiled and has not been tested on Windows. The macOS app is not notarized.
 
@@ -274,7 +276,7 @@ versions of the game, so they will not look the way they do today.
 
 ## Links
 
-- [Quest 3 installation and troubleshooting](docs/quest-install.md)
+- [Quest installation and troubleshooting](docs/quest-install.md)
 - [Desktop installation and updates](docs/install.md)
 - [Playing, controls and bug reports](docs/playing.md)
 - [LAN and VPN games](docs/lan.md)

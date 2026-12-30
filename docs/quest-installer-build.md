@@ -1,8 +1,8 @@
-# Rebuilding the Quest 3 installer preview
+# Rebuilding the Quest installer preview
 
 For normal installation, use the [player guide](quest-install.md). This page describes how the two preview ZIPs are assembled on an Apple silicon Mac.
 
-The source for the **launcher** and **bake** tool is in this checkout. The `quest-installer` feature opens Quest 3 first, preselects the adjacent APK and prevents redirects or updates to the upstream desktop launcher. The desktop pack writer, FFmpeg, app metadata and third-party notices come from the matching [OpenBF 0.4.0 desktop release](https://github.com/sprucey149/openbf/releases/tag/v0.4.0). No PC game files are needed for packaging.
+The source for the **launcher** and **bake** tool is in this checkout. The `quest-installer` feature opens the Quest tab first, preselects the adjacent APK and prevents redirects or updates to the upstream desktop launcher. The desktop pack writer, FFmpeg, app metadata and third-party notices come from the matching [OpenBF 0.4.0 desktop release](https://github.com/sprucey149/openbf/releases/tag/v0.4.0). No PC game files are needed for packaging.
 
 ## Inputs
 

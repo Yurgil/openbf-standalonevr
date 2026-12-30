@@ -23,6 +23,22 @@ pub(super) fn run(adb: &Path, args: &[&str]) -> Result<String> {
     Ok(text)
 }
 
+// Match the whole model. Never send APKs or game files to an arbitrary Android device.
+fn quest_model(reported: &str) -> Option<&'static str> {
+    let model = reported.trim().to_ascii_lowercase();
+    let model = model
+        .strip_prefix("meta ")
+        .or_else(|| model.strip_prefix("oculus "))
+        .unwrap_or(&model);
+    match model {
+        "quest 2" => Some("Quest 2"),
+        "quest pro" => Some("Quest Pro"),
+        "quest 3" => Some("Quest 3"),
+        "quest 3s" => Some("Quest 3S"),
+        _ => None,
+    }
+}
+
 pub(super) fn deploy(
     mut adb: impl FnMut(&[&str]) -> Result<String>,
     apk: Option<&Path>,
@@ -36,13 +52,12 @@ pub(super) fn deploy(
         "No USB headset found"
     );
     let mut device = |args: &[&str]| adb(&[&["-s", serial.as_str()][..], args].concat());
-    let model = device(&["shell", "getprop", "ro.product.model"])?;
-    ensure!(
-        model == "Quest 3",
-        "Expected Quest 3. Connected device reports {model}"
-    );
+    let reported = device(&["shell", "getprop", "ro.product.model"])?;
+    let model = quest_model(&reported).with_context(|| {
+        format!("Expected Quest 2, Quest Pro, Quest 3 or Quest 3S. Device reported '{reported}'")
+    })?;
     let Some(apk) = apk else {
-        return Ok("Quest 3 connected".into());
+        return Ok(format!("{model} connected"));
     };
     let staged = format!("{DIR}/openbf.pak.partial");
     let dest = format!("{DIR}/openbf.pak");
@@ -109,38 +124,67 @@ mod tests {
 
     #[test]
     fn reject_other_device_before_install() {
-        let result = deploy(
-            |args| match args {
-                ["-d", "get-serialno"] => Ok("usb".into()),
-                ["-s", "usb", "shell", "getprop", "ro.product.model"] => Ok("Phone".into()),
-                _ => panic!("unexpected {args:?}"),
-            },
-            Some(Path::new("test.apk")),
-            None,
-            |_| {},
-        );
-        assert!(result.unwrap_err().to_string().contains("Phone"));
+        for reported in ["", "Phone", "Quest", "Quest 1", "Quest 30", "Quest 3S clone"] {
+            let result = deploy(
+                |args| match args {
+                    ["-d", "get-serialno"] => Ok("usb".into()),
+                    ["-s", "usb", "shell", "getprop", "ro.product.model"] => Ok(reported.into()),
+                    _ => panic!("unexpected {args:?}"),
+                },
+                Some(Path::new("test.apk")),
+                None,
+                |_| {},
+            );
+            assert!(result.unwrap_err().to_string().contains("Expected Quest"));
+        }
+    }
+
+    #[test]
+    fn usb_probe_reports_the_connected_model_without_writes() {
+        for (reported, expected) in [
+            ("Quest 2", "Quest 2"),
+            ("Quest Pro", "Quest Pro"),
+            ("Quest 3", "Quest 3"),
+            ("Quest 3S", "Quest 3S"),
+            ("Meta Quest 3s", "Quest 3S"),
+            (" Oculus Quest 2 ", "Quest 2"),
+        ] {
+            let message = deploy(
+                |args| match args {
+                    ["-d", "get-serialno"] => Ok("usb".into()),
+                    ["-s", "usb", "shell", "getprop", "ro.product.model"] => Ok(reported.into()),
+                    _ => panic!("unexpected {args:?}"),
+                },
+                None,
+                None,
+                |_| {},
+            )
+            .unwrap();
+            assert_eq!(message, format!("{expected} connected"));
+        }
     }
 
     #[test]
     fn apk_only_never_writes_data() {
-        let mut installed = false;
-        deploy(
-            |args| match args {
-                ["-d", "get-serialno"] => Ok("usb".into()),
-                ["-s", "usb", "shell", "getprop", "ro.product.model"] => Ok("Quest 3".into()),
-                ["-s", "usb", "install", "-r", "--pkg", PACKAGE, "my game.apk"] => {
-                    installed = true;
-                    Ok("Success".into())
-                }
-                _ => panic!("unexpected {args:?}"),
-            },
-            Some(Path::new("my game.apk")),
-            None,
-            |_| {},
-        )
-        .unwrap();
-        assert!(installed);
+        for model in ["Quest 2", "Quest Pro", "Quest 3", "Quest 3S"] {
+            let mut installed = false;
+            deploy(
+                |args| match args {
+                    ["-d", "get-serialno"] => Ok("usb".into()),
+                    ["-s", "usb", "shell", "getprop", "ro.product.model"] => Ok(model.into()),
+                    ["-s", "usb", "install", "-r", "--pkg", PACKAGE, "my game.apk"] => {
+                        installed = true;
+                        Ok("Success".into())
+                    }
+                    _ => panic!("unexpected {args:?}"),
+                },
+                Some(Path::new("my game.apk")),
+                None,
+                |_| {},
+            )
+            .unwrap();
+            assert!(installed);
+        }
     }
 
     #[test]
@@ -162,7 +206,16 @@ mod tests {
         )
         .unwrap();
         let hash = format!("{:x}", Sha256::digest(std::fs::read(&pak).unwrap()));
-        for case in ["space", "install", "push", "hash", "success"] {
+        for (case, model) in [
+            ("space", "Quest 2"),
+            ("install", "Quest Pro"),
+            ("push", "Quest 3S"),
+            ("hash", "Quest 3"),
+            ("success", "Quest 2"),
+            ("success", "Quest Pro"),
+            ("success", "Quest 3"),
+            ("success", "Quest 3S"),
+        ] {
             let mut calls = Vec::new();
             let result = deploy(
                 |args| {
@@ -174,7 +227,7 @@ mod tests {
                     let op = if args[0] == "shell" { args[1] } else { args[0] };
                     calls.push(op.to_string());
                     match op {
-                        "getprop" => Ok("Quest 3".into()),
+                        "getprop" => Ok(model.into()),
                         "df" => Ok(format!(
                             "/dev/fuse 100 50 {} 50% /sdcard",
                             if case == "space" { 0 } else { 50 }
@@ -229,7 +282,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "needs one authorized Quest 3 over USB, read only"]
+    #[ignore = "needs one authorized Quest over USB, read only"]
     fn usb_probe() {
         let adb = std::env::var_os("ADB").unwrap_or_else(|| "adb".into());
         deploy(|args| run(Path::new(&adb), args), None, None, |_| {}).unwrap();

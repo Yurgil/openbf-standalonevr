@@ -76,8 +76,8 @@ impl LauncherApp {
         egui::ScrollArea::vertical().show(ui, |ui| {
             page_title(
                 ui,
-                "Quest 3",
-                "Use a matching OpenBF VR APK. Close the game on Quest before installing.",
+                "Quest",
+                "Quest 2, Pro, 3 and 3S. Close OpenBF VR on the headset before installing.",
             );
             card_frame().show(ui, |ui| {
                 ui.set_min_width(ui.available_width());
@@ -136,7 +136,7 @@ impl LauncherApp {
                 ui.set_min_width(ui.available_width());
                 ui.spacing_mut().item_spacing.y = 7.;
                 line(ui, "2   USB installation", 17., TEXT_PRIMARY);
-                ui.label("Enable developer mode, connect one Quest 3 and accept USB debugging.");
+                ui.label("Enable developer mode, connect one Quest and accept USB debugging.");
                 ui.hyperlink_to(
                     "Download Android Platform-Tools for adb",
                     "https://developer.android.com/tools/releases/platform-tools",
@@ -201,7 +201,7 @@ impl LauncherApp {
                     if q.apk_only {
                         "Install APK only"
                     } else {
-                        "Install on Quest 3"
+                        "Install on Quest"
                     },
                     Vec2::new(208., 42.),
                     idle && (ready || q.apk_only) && q.apk.as_ref().is_some_and(|p| p.is_file()),

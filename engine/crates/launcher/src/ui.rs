@@ -80,7 +80,7 @@ impl Page {
             Page::GameFiles => "Game files",
             Page::Mods => "Mods",
             Page::Textures => "Textures",
-            Page::Quest => "Quest 3",
+            Page::Quest => "Quest",
             Page::Options => "Options",
         }
     }
@@ -268,7 +268,7 @@ impl LauncherApp {
             wake,
         };
         if cfg!(feature = "quest-installer") {
-            let apk = app.paths.install_root().join("OpenBF-Quest3.apk");
+            let apk = app.paths.install_root().join("OpenBF-Quest.apk");
             app.quest.apk = apk.is_file().then_some(apk);
         }
         app.refresh_fs_state();
